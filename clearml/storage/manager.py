@@ -1,5 +1,6 @@
 import fnmatch
 import logging
+import os
 import shutil
 from multiprocessing.pool import ThreadPool
 from random import random
@@ -12,7 +13,7 @@ from pathlib2 import Path
 from .cache import CacheManager
 from .callbacks import ProgressReport
 from .helper import StorageHelper, StorageHelperDiskSpaceFileSizeStrategy, _StorageHelper
-from .archive import extract_tar_archive, extract_zip_archive
+from .archive import extract_tar_archive, extract_zip_archive, flag_path_traversal_vulnerability
 from ..config import deferred_config
 from ..debugging.log import LoggerRoot
 
@@ -380,6 +381,8 @@ class StorageManager:
         :param silence_errors: If ``True``, silence errors encountered during download. Defaults to ``False``.
 
         :return: Path to downloaded file, or ``None`` on error.
+
+        :raise ValueError: If the remote path would be saved outside of ``local_folder`` (path traversal).
         """
 
         def remove_prefix_from_str(target_str: str, prefix_to_be_removed: str) -> str:
@@ -392,7 +395,12 @@ class StorageManager:
 
         if not local_folder:
             local_folder = CacheManager.get_cache_manager().get_cache_folder()
-        local_path = str(Path(local_folder).expanduser().absolute() / bucket_path)
+        local_folder = Path(local_folder).expanduser().absolute()
+        # normalize lexically (collapse "." and "..") so that the path we verify is the path we write to
+        local_path = os.path.normpath(str(local_folder / bucket_path))
+        # the remote object key is not trusted (anyone with write access to the bucket controls it):
+        # make sure it cannot escape the target folder, e.g. "data/../../../.ssh/authorized_keys" or an absolute path
+        flag_path_traversal_vulnerability(target_folder=str(local_folder), target_file_path=local_path)
         helper = cls.storage_helper.get(remote_url)
 
         return helper.download_to_file(
@@ -501,18 +509,29 @@ class StorageManager:
                 if match_wildcard and not fnmatch.fnmatch(remote_path, match_wildcard):
                     continue
                 results.append(
-                    pool.apply_async(
-                        cls.download_file,
-                        args=(remote_path, local_folder),
-                        kwds={
-                            "overwrite": overwrite,
-                            "skip_zero_size_check": skip_zero_size_check,
-                            "silence_errors": silence_errors,
-                        },
+                    (
+                        remote_path,
+                        pool.apply_async(
+                            cls.download_file,
+                            args=(remote_path, local_folder),
+                            kwds={
+                                "overwrite": overwrite,
+                                "skip_zero_size_check": skip_zero_size_check,
+                                "silence_errors": silence_errors,
+                            },
+                        ),
                     )
                 )
-            for res in results:
-                res.wait()
+            for remote_path, res in results:
+                # noinspection PyBroadException
+                try:
+                    res.get()  # re-raise exceptions from the worker (e.g. a rejected path traversal key)
+                except Exception as ex:
+                    if not silence_errors:
+                        base_logger.error(
+                            f"Failed downloading {remote_path}: {ex}",
+                            exc_info=base_logger.isEnabledFor(logging.DEBUG),
+                        )
         if not results and not silence_errors:
             LoggerRoot.get_base_logger().warning(f"Did not download any files matching {remote_url}")
         return local_folder
