@@ -75,9 +75,11 @@ def period(period_value, period_unit):
 class ConfigFactory(object):
 
     @classmethod
-    def parse_file(cls, filename, encoding='utf-8', required=True, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION,
-                   allow_include=False, allow_env_substitution=False):
+    def parse_file(cls, filename, encoding='utf-8', required=True, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION):
         """Parse file
+
+        The content is treated as data: an `include` statement raises a ConfigException (no file or URL is accessed)
+        and substitutions only use values defined in the content itself, never environment variables.
 
         :param filename: filename
         :type filename: basestring
@@ -92,21 +94,33 @@ class ConfigFactory(object):
             If it is set to to pyhocon.STR_SUBSTITUTION then it will replace the value by its
             substitution expression (e.g., ${x})
         :type unresolved_value: class
-        :param allow_include: if true, resolve `include` statements (read other files / URLs).
-            Disabled by default, only enable it for trusted content.
-        :type allow_include: boolean
-        :param allow_env_substitution: if true, substitutions fall back to environment variables.
-            Disabled by default, only enable it for trusted content.
-        :type allow_env_substitution: boolean
         :return: Config object
         :type return: Config
         """
+        return cls._parse_file(filename, encoding, required, resolve, unresolved_value, trusted=False)
+
+    @classmethod
+    def _parse_trusted_file(cls, filename):
+        """Parse a local configuration file whose content is trusted (e.g. clearml.conf)
+
+        Unlike the public parsing methods, `include` statements are resolved and substitutions fall back to
+        environment variables. Internal use only, never use it for content that did not originate on this machine
+        (e.g. text stored on the server).
+
+        :param filename: filename
+        :type filename: basestring
+        :return: Config object
+        :type return: Config
+        """
+        return cls._parse_file(filename, 'utf-8', True, True, DEFAULT_SUBSTITUTION, trusted=True)
+
+    @classmethod
+    def _parse_file(cls, filename, encoding, required, resolve, unresolved_value, trusted):
         try:
             with codecs.open(filename, 'r', encoding=encoding) as fd:
                 content = fd.read()
-                return cls.parse_string(
-                    content, os.path.dirname(filename), resolve, unresolved_value,
-                    allow_include=allow_include, allow_env_substitution=allow_env_substitution
+                return ConfigParser._parse(
+                    content, os.path.dirname(filename), resolve, unresolved_value, trusted=trusted
                 )
         except IOError as e:
             if required:
@@ -115,9 +129,11 @@ class ConfigFactory(object):
             return []
 
     @classmethod
-    def parse_URL(cls, url, timeout=None, resolve=True, required=False, unresolved_value=DEFAULT_SUBSTITUTION,
-                  allow_include=False, allow_env_substitution=False):
+    def parse_URL(cls, url, timeout=None, resolve=True, required=False, unresolved_value=DEFAULT_SUBSTITUTION):
         """Parse URL
+
+        The content is treated as data: an `include` statement raises a ConfigException (no file or URL is accessed)
+        and substitutions only use values defined in the content itself, never environment variables.
 
         :param url: url to parse
         :type url: basestring
@@ -128,24 +144,19 @@ class ConfigFactory(object):
             If it is set to to pyhocon.STR_SUBSTITUTION then it will replace the value by
             its substitution expression (e.g., ${x})
         :type unresolved_value: boolean
-        :param allow_include: if true, resolve `include` statements (read other files / URLs).
-            Disabled by default, only enable it for trusted content.
-        :type allow_include: boolean
-        :param allow_env_substitution: if true, substitutions fall back to environment variables.
-            Disabled by default, only enable it for trusted content.
-        :type allow_env_substitution: boolean
         :return: Config object or []
         :type return: Config or list
         """
+        return cls._parse_URL(url, timeout, resolve, required, unresolved_value, trusted=False)
+
+    @classmethod
+    def _parse_URL(cls, url, timeout, resolve, required, unresolved_value, trusted):
         socket_timeout = socket._GLOBAL_DEFAULT_TIMEOUT if timeout is None else timeout
 
         try:
             with contextlib.closing(urlopen(url, timeout=socket_timeout)) as fd:
                 content = fd.read() if use_urllib2 else fd.read().decode('utf-8')
-                return cls.parse_string(
-                    content, os.path.dirname(url), resolve, unresolved_value,
-                    allow_include=allow_include, allow_env_substitution=allow_env_substitution
-                )
+                return ConfigParser._parse(content, os.path.dirname(url), resolve, unresolved_value, trusted=trusted)
         except (HTTPError, URLError) as e:
             logger.warn('Cannot include url %s. Resource is inaccessible.', url)
             if required:
@@ -154,9 +165,11 @@ class ConfigFactory(object):
                 return []
 
     @classmethod
-    def parse_string(cls, content, basedir=None, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION,
-                     allow_include=False, allow_env_substitution=False):
+    def parse_string(cls, content, basedir=None, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION):
         """Parse string
+
+        The content is treated as data: an `include` statement raises a ConfigException (no file or URL is accessed)
+        and substitutions only use values defined in the content itself, never environment variables.
 
         :param content: content to parse
         :type content: basestring
@@ -168,21 +181,10 @@ class ConfigFactory(object):
             If it is set to to pyhocon.STR_SUBSTITUTION then it will replace the value by
             its substitution expression (e.g., ${x})
         :type unresolved_value: boolean
-        :param allow_include: if true, resolve `include` statements (read other files / URLs).
-            Disabled by default: the content is treated as data and an `include` raises a ConfigException.
-            Only enable it for trusted content (e.g. a local configuration file).
-        :type allow_include: boolean
-        :param allow_env_substitution: if true, substitutions that are not defined in the content fall back to
-            environment variables. Disabled by default: only values defined in the content itself are substituted.
-            Only enable it for trusted content (e.g. a local configuration file).
-        :type allow_env_substitution: boolean
         :return: Config object
         :type return: Config
         """
-        return ConfigParser().parse(
-            content, basedir, resolve, unresolved_value,
-            allow_include=allow_include, allow_env_substitution=allow_env_substitution
-        )
+        return ConfigParser().parse(content, basedir, resolve, unresolved_value)
 
     @classmethod
     def from_dict(cls, dictionary, root=False):
@@ -261,9 +263,11 @@ class ConfigParser(object):
         return cls.supported_period_map
 
     @classmethod
-    def parse(cls, content, basedir=None, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION,
-              allow_include=False, allow_env_substitution=False):
+    def parse(cls, content, basedir=None, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION):
         """parse a HOCON content
+
+        The content is treated as data: an `include` statement raises a ConfigException (no file or URL is accessed)
+        and substitutions only use values defined in the content itself, never environment variables.
 
         :param content: HOCON content to parse
         :type content: basestring
@@ -274,12 +278,18 @@ class ConfigParser(object):
             If it is set to to pyhocon.STR_SUBSTITUTION then it will replace the value by
             its substitution expression (e.g., ${x})
         :type unresolved_value: boolean
-        :param allow_include: if true, resolve `include` statements (read other files / URLs).
-            Disabled by default: an `include` raises a ConfigException without accessing the file / URL.
-        :type allow_include: boolean
-        :param allow_env_substitution: if true, substitutions that are not defined in the content fall back to
-            environment variables. Disabled by default.
-        :type allow_env_substitution: boolean
+        :return: a ConfigTree or a list
+        """
+        return cls._parse(content, basedir, resolve, unresolved_value, trusted=False)
+
+    @classmethod
+    def _parse(cls, content, basedir, resolve, unresolved_value, trusted):
+        """parse a HOCON content
+
+        :param trusted: True only for the content of a local configuration file (see
+            `ConfigFactory._parse_trusted_file`): resolve `include` statements and let substitutions fall back to
+            environment variables. Otherwise `include` raises and environment variables are never used.
+        :type trusted: boolean
         :return: a ConfigTree or a list
         """
 
@@ -350,8 +360,8 @@ class ConfigParser(object):
             return ConfigQuotedString(value, ws, instring, loc)
 
         def include_config(instring, loc, token):
-            if not allow_include:
-                # the content is not trusted: never read local files or issue requests on its behalf.
+            if not trusted:
+                # never read local files or issue requests on behalf of content that is not trusted.
                 # Raised before looking at the target, so the error does not reveal whether the target exists
                 raise ConfigException(
                     "'include' is not allowed in this configuration (line: {line}, col: {col})".format(
@@ -382,24 +392,24 @@ class ConfigParser(object):
 
             if url is not None:
                 logger.debug('Loading config from url %s', url)
-                obj = ConfigFactory.parse_URL(
+                obj = ConfigFactory._parse_URL(
                     url,
+                    timeout=None,
                     resolve=False,
                     required=required,
                     unresolved_value=NO_SUBSTITUTION,
-                    allow_include=allow_include,
-                    allow_env_substitution=allow_env_substitution
+                    trusted=trusted
                 )
             elif file is not None:
                 path = file if basedir is None else os.path.join(basedir, file)
                 logger.debug('Loading config from file %s', path)
-                obj = ConfigFactory.parse_file(
+                obj = ConfigFactory._parse_file(
                     path,
-                    resolve=False,
+                    encoding='utf-8',
                     required=required,
+                    resolve=False,
                     unresolved_value=NO_SUBSTITUTION,
-                    allow_include=allow_include,
-                    allow_env_substitution=allow_env_substitution
+                    trusted=trusted
                 )
             else:
                 raise ConfigException('No file or URL specified at: {loc}: {instring}', loc=loc, instring=instring)
@@ -490,9 +500,7 @@ class ConfigParser(object):
             if resolve:
                 allow_unresolved = resolve and unresolved_value is not DEFAULT_SUBSTITUTION and \
                                    unresolved_value is not MANDATORY_SUBSTITUTION
-                has_unresolved = cls.resolve_substitutions(
-                    config, allow_unresolved, allow_env_substitution=allow_env_substitution
-                )
+                has_unresolved = cls._resolve_substitutions(config, allow_unresolved, use_env=trusted)
                 if has_unresolved and unresolved_value is MANDATORY_SUBSTITUTION:
                     raise ConfigSubstitutionException(
                         'resolve cannot be set to True and unresolved_value to MANDATORY_SUBSTITUTION')
@@ -502,19 +510,19 @@ class ConfigParser(object):
         return config
 
     @classmethod
-    def _resolve_variable(cls, config, substitution, allow_env_substitution=False):
+    def _resolve_variable(cls, config, substitution, use_env=False):
         """
         :param config:
         :param substitution:
-        :param allow_env_substitution: if true, fall back to environment variables
+        :param use_env: if true, fall back to environment variables (trusted content only)
         :return: (is_resolved, resolved_variable)
         """
         variable = substitution.variable
         try:
             return True, config.get(variable)
         except ConfigMissingException:
-            # default to environment variable (only if allowed, otherwise same as a missing variable)
-            value = os.environ.get(variable) if allow_env_substitution else None
+            # default to environment variable (trusted content only, otherwise same as a missing variable)
+            value = os.environ.get(variable) if use_env else None
 
             if value is None:
                 if substitution.optional:
@@ -536,7 +544,7 @@ class ConfigParser(object):
             return True, value
 
     @classmethod
-    def _fixup_self_references(cls, config, accept_unresolved=False, allow_env_substitution=False):
+    def _fixup_self_references(cls, config, accept_unresolved=False, use_env=False):
         if isinstance(config, ConfigTree) and config.root:
             for key in config:  # Traverse history of element
                 history = config.history[key]
@@ -568,7 +576,7 @@ class ConfigParser(object):
                         if prop_path[0] == key and substitution.optional:
                             cls._do_substitute(substitution, None)
                         if prop_path[0] == key:
-                            value = os.environ.get(key) if allow_env_substitution else None
+                            value = os.environ.get(key) if use_env else None
                             if value is not None:
                                 cls._do_substitute(substitution, value)
                                 continue
@@ -658,9 +666,14 @@ class ConfigParser(object):
         cls._final_fixup(config)
 
     @classmethod
-    def resolve_substitutions(cls, config, accept_unresolved=False, allow_env_substitution=False):
+    def resolve_substitutions(cls, config, accept_unresolved=False):
+        # substitutions only use values defined in the config itself, never environment variables
+        return cls._resolve_substitutions(config, accept_unresolved, use_env=False)
+
+    @classmethod
+    def _resolve_substitutions(cls, config, accept_unresolved, use_env):
         has_unresolved = False
-        cls._fixup_self_references(config, accept_unresolved, allow_env_substitution=allow_env_substitution)
+        cls._fixup_self_references(config, accept_unresolved, use_env=use_env)
         substitutions = cls._find_substitutions(config)
         if len(substitutions) > 0:
             unresolved = True
@@ -673,9 +686,7 @@ class ConfigParser(object):
                 _substitutions = substitutions[:]
 
                 for substitution in _substitutions:
-                    is_optional_resolved, resolved_value = cls._resolve_variable(
-                        config, substitution, allow_env_substitution=allow_env_substitution
-                    )
+                    is_optional_resolved, resolved_value = cls._resolve_variable(config, substitution, use_env=use_env)
 
                     # if the substitution is optional
                     if not is_optional_resolved and substitution.optional:

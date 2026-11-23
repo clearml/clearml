@@ -317,7 +317,7 @@ class Config:
 
         try:
             # local configuration files are trusted: they may include other files and reference environment variables
-            return ConfigFactory.parse_file(file_path, allow_include=True, allow_env_substitution=True)
+            return ConfigFactory._parse_trusted_file(file_path)  # noqa
         except ParseSyntaxException as ex:
             msg = (
                 f"Failed parsing {file_path} ({ex.__class__.__name__}): "
