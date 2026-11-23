@@ -5,6 +5,7 @@ import pyparsing
 
 from .dicts import hocon_quote_key, hocon_unquote_key
 from .pyhocon import ConfigFactory, HOCONConverter
+from .pyhocon.exceptions import ConfigException
 from ..storage.size import parse_size
 
 
@@ -100,6 +101,9 @@ def text_to_config_dict(text: str) -> dict:
     except pyparsing.ParseBaseException as ex:
         pos = f"at char {ex.loc}, line:{ex.lineno}, col:{ex.column}"
         raise ValueError(f"Could not parse configuration text ({pos}):\n{text}") from None
+    except ConfigException as ex:
+        # e.g. a rejected `include` or a substitution not defined in the text (environment variables are not used)
+        raise ValueError(f"Could not parse configuration text ({ex}):\n{text}") from None
     except Exception:
         raise ValueError(f"Could not parse configuration text:\n{text}") from None
 
