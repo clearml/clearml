@@ -12,15 +12,20 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.routing import Match
 
 from .route import Route
+from ..backend_config import EnvEntry
+from ..config import config
+from ..config.defs import ROUTER_MAX_CONNECTIONS, ROUTER_MAX_KEEPALIVE_CONNECTIONS
 from ..utilities.process.mp import SafeQueue
 
 
 class FastAPIProxy:
     ALL_REST_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
+    # No limit on the connections opened to a target: the proxy forwards every request it accepts
+    DEFAULT_MAX_CONNECTIONS = -1
     # Idle connections kept open per target for reuse. Keep this small: the httpx connection pool rescans
     # all its idle connections on every request and response, so a large idle pool stalls the event loop
     # when a burst of requests arrives (hundreds of idle connections add seconds of latency)
-    MAX_KEEPALIVE_CONNECTIONS = 20
+    DEFAULT_MAX_KEEPALIVE_CONNECTIONS = 20
 
     def __init__(
         self,
@@ -31,6 +36,7 @@ class FastAPIProxy:
         access_log: Optional[bool] = None,
         enable_streaming: bool = True,
         max_connections: Optional[int] = None,
+        max_keepalive_connections: Optional[int] = None,
     ) -> None:
         self.app = None
         self.routes = {}
@@ -41,7 +47,18 @@ class FastAPIProxy:
         self.access_log = access_log
         self.log_level = None
         self.enable_streaming = enable_streaming
-        self.max_connections = max_connections
+        self.max_connections = self._get_limit(
+            max_connections,
+            ROUTER_MAX_CONNECTIONS,
+            "router.max_connections",
+            self.DEFAULT_MAX_CONNECTIONS,
+        )
+        self.max_keepalive_connections = self._get_limit(
+            max_keepalive_connections,
+            ROUTER_MAX_KEEPALIVE_CONNECTIONS,
+            "router.max_keepalive_connections",
+            self.DEFAULT_MAX_KEEPALIVE_CONNECTIONS,
+        )
         self._default_target = default_target
         self._default_session = None
         self._in_subprocess = False
@@ -80,17 +97,27 @@ class FastAPIProxy:
 
         self.app.add_middleware(DefaultRouteMiddleware)
 
+    @staticmethod
+    def _get_limit(value: Optional[int], env_entry: EnvEntry, config_key: str, default: int) -> int:
+        # an explicit argument overrides the environment variable, which overrides clearml.conf
+        if value is None:
+            value = env_entry.get()
+        if value is None:
+            value = config.get(config_key, None)
+        return default if value is None else int(value)
+
+    def _get_session_limits(self) -> httpx.Limits:
+        # httpx uses None for "no limit". A limit of 0 connections would block every request,
+        # so it is treated as no limit as well
+        return httpx.Limits(
+            max_connections=self.max_connections if self.max_connections > 0 else None,
+            max_keepalive_connections=self.max_keepalive_connections if self.max_keepalive_connections >= 0 else None,
+        )
+
     def _create_session(self) -> httpx.AsyncClient:
         # Always pass explicit limits: httpx otherwise caps each client at 100 connections, and with no pool
-        # timeout the requests over that cap wait silently inside the client.
-        # ``max_connections=None`` means no limit, i.e. the proxy forwards every request it accepts
-        return httpx.AsyncClient(
-            timeout=None,
-            limits=httpx.Limits(
-                max_connections=self.max_connections,
-                max_keepalive_connections=self.MAX_KEEPALIVE_CONNECTIONS,
-            ),
-        )
+        # timeout the requests over that cap wait silently inside the client
+        return httpx.AsyncClient(timeout=None, limits=self._get_session_limits())
 
     async def proxy(
         self,

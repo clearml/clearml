@@ -57,6 +57,7 @@ class HttpRouter:
         access_log: bool = True,
         enable_streaming: bool = True,
         max_connections: Optional[int] = None,
+        max_keepalive_connections: Optional[int] = None,
     ) -> None:
         """
         Set the parameters with which the local proxy is initialized.
@@ -71,7 +72,15 @@ class HttpRouter:
             header set. If ``False``, no response will be streamed.
         :param max_connections: The maximum number of concurrent connections the proxy opens to the target
             of each local route (and to ``default_target``). Requests over this limit wait in the proxy until
-            a connection is released. If ``None`` (default), there is no limit.
+            a connection is released. ``-1`` (or any value below 1) means no limit.
+            If ``None`` (default), use the ``CLEARML_ROUTER_MAX_CONNECTIONS`` environment variable if set,
+            otherwise ``sdk.router.max_connections`` from the configuration file (no limit by default).
+        :param max_keepalive_connections: The maximum number of idle connections the proxy keeps open to
+            a target for reuse. ``0`` means connections are never reused, a negative value means no limit.
+            Large values slow the proxy down when a burst of requests arrives.
+            If ``None`` (default), use the ``CLEARML_ROUTER_MAX_KEEPALIVE_CONNECTIONS`` environment variable
+            if set, otherwise ``sdk.router.max_keepalive_connections`` from the configuration file
+            (20 by default).
         """
         self._proxy_params["port"] = incoming_port or HttpProxy.DEFAULT_PORT
         self._proxy_params["default_target"] = default_target
@@ -79,6 +88,7 @@ class HttpRouter:
         self._proxy_params["access_log"] = access_log
         self._proxy_params["enable_streaming"] = enable_streaming
         self._proxy_params["max_connections"] = max_connections
+        self._proxy_params["max_keepalive_connections"] = max_keepalive_connections
 
     def start_local_proxy(self) -> None:
         """
