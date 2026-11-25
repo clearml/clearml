@@ -16,6 +16,7 @@ class HttpProxy:
         log_level: Optional[str] = None,
         access_log: bool = True,
         enable_streaming: bool = True,
+        max_connections: Optional[int] = None,
     ) -> None:
         # at the moment, only a fastapi proxy is supported
         self.base_proxy = FastAPIProxy(
@@ -25,6 +26,7 @@ class HttpProxy:
             log_level=log_level,
             access_log=access_log,
             enable_streaming=enable_streaming,
+            max_connections=max_connections,
         )
         self.base_proxy.start()
         self.port = port

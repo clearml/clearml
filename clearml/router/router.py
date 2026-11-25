@@ -56,6 +56,7 @@ class HttpRouter:
         log_level: Optional[str] = None,
         access_log: bool = True,
         enable_streaming: bool = True,
+        max_connections: Optional[int] = None,
     ) -> None:
         """
         Set the parameters with which the local proxy is initialized.
@@ -68,12 +69,16 @@ class HttpRouter:
         :param access_log: If ``True``, enable the access log. If ``False``, disable it.
         :param enable_streaming: If ``True``, enable streaming of responses with the ``transfer-encoding``
             header set. If ``False``, no response will be streamed.
+        :param max_connections: The maximum number of concurrent connections the proxy opens to the target
+            of each local route (and to ``default_target``). Requests over this limit wait in the proxy until
+            a connection is released. If ``None`` (default), there is no limit.
         """
         self._proxy_params["port"] = incoming_port or HttpProxy.DEFAULT_PORT
         self._proxy_params["default_target"] = default_target
         self._proxy_params["log_level"] = log_level
         self._proxy_params["access_log"] = access_log
         self._proxy_params["enable_streaming"] = enable_streaming
+        self._proxy_params["max_connections"] = max_connections
 
     def start_local_proxy(self) -> None:
         """

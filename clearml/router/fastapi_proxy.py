@@ -17,6 +17,10 @@ from ..utilities.process.mp import SafeQueue
 
 class FastAPIProxy:
     ALL_REST_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
+    # Idle connections kept open per target for reuse. Keep this small: the httpx connection pool rescans
+    # all its idle connections on every request and response, so a large idle pool stalls the event loop
+    # when a burst of requests arrives (hundreds of idle connections add seconds of latency)
+    MAX_KEEPALIVE_CONNECTIONS = 20
 
     def __init__(
         self,
@@ -26,6 +30,7 @@ class FastAPIProxy:
         log_level: Optional[str] = None,
         access_log: Optional[bool] = None,
         enable_streaming: bool = True,
+        max_connections: Optional[int] = None,
     ) -> None:
         self.app = None
         self.routes = {}
@@ -36,6 +41,7 @@ class FastAPIProxy:
         self.access_log = access_log
         self.log_level = None
         self.enable_streaming = enable_streaming
+        self.max_connections = max_connections
         self._default_target = default_target
         self._default_session = None
         self._in_subprocess = False
@@ -67,12 +73,24 @@ class FastAPIProxy:
                         return await call_next(request)
                 proxied_response = await proxy._send_request(
                     request,
-                    proxy._default_target,
+                    proxy._default_session,
                     proxy._default_target + request.url.path,
                 )
                 return await proxy._convert_httpx_response_to_fastapi(proxied_response)
 
         self.app.add_middleware(DefaultRouteMiddleware)
+
+    def _create_session(self) -> httpx.AsyncClient:
+        # Always pass explicit limits: httpx otherwise caps each client at 100 connections, and with no pool
+        # timeout the requests over that cap wait silently inside the client.
+        # ``max_connections=None`` means no limit, i.e. the proxy forwards every request it accepts
+        return httpx.AsyncClient(
+            timeout=None,
+            limits=httpx.Limits(
+                max_connections=self.max_connections,
+                max_keepalive_connections=self.MAX_KEEPALIVE_CONNECTIONS,
+            ),
+        )
 
     async def proxy(
         self,
@@ -189,7 +207,7 @@ class FastAPIProxy:
             request_callback=request_callback,
             response_callback=response_callback,
             error_callback=error_callback,
-            session=httpx.AsyncClient(timeout=None),
+            session=self._create_session(),
         )
         if endpoint_telemetry is True:
             endpoint_telemetry = {}
@@ -232,7 +250,7 @@ class FastAPIProxy:
         self._in_subprocess = True
         self.app = FastAPI()
         if self._default_target:
-            self._default_session = httpx.AsyncClient(timeout=None)
+            self._default_session = self._create_session()
             self._create_default_route()
         for route in self.routes.values():
             route.start_endpoint_telemetry()
