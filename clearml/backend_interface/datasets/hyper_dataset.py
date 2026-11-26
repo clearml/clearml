@@ -362,18 +362,21 @@ class HyperDatasetManagementBackend(IdObjectBase):
         only_published: bool = True,
     ) -> Optional[str]:
         """
-        Return the ID of the newest version (by creation time) matching the tags filter.
+        Return the ID of the newest version matching the tags filter.
 
-        The filter is applied by the server, which also orders the results newest first,
-        so for published versions the result is the most recently published one.
+        The filter is applied by the server, which also orders the results newest first: published
+        versions by publish time (so the result is the most recently published one), and when drafts
+        are included, by creation time.
 
         :param dataset_id: Dataset collection identifier
         :param version_tags: Tags filter. A ``-`` prefix excludes a tag, ``__$all`` / ``__$not`` are operators
         :param version_name: Optional version name the version must also have
         :param only_published: Whether to consider published versions only
 
-        :return: The matching version ID, or None when no version matches
+        :return: The matching version ID, or None when no version matches or the lookup fails
         """
+        # drafts have no publish time, so they can only be ordered by creation time
+        order_by = ["-published", "-created"] if only_published else ["-created"]
         page_size = cls.GET_VERSIONS_REQUEST_PAGE_SIZE if version_name else 1
         page = 0
         while True:
@@ -383,12 +386,15 @@ class HyperDatasetManagementBackend(IdObjectBase):
                     dataset=dataset_id,
                     tags=list(version_tags),
                     only_published=only_published,
-                    order_by=["-created"],
+                    order_by=order_by,
                     only_fields=["id", "name"],
                     page=page,
                     page_size=page_size,
                 ),
+                raise_on_errors=False,
             )
+            if not res or not res.ok():
+                return None
             versions = getattr(getattr(res, "response", None), "versions", None) or []
             for v in versions:
                 if not version_name or getattr(v, "name", None) == version_name:
@@ -398,18 +404,20 @@ class HyperDatasetManagementBackend(IdObjectBase):
             page += 1
 
     @classmethod
-    def get_version_tags(cls, dataset_id: str, version_id: str) -> Optional[List[str]]:
+    def get_version_tags(cls, dataset_id: str, version_id: str) -> List[str]:
         """
         Return the tags of a dataset version.
 
         :param dataset_id: Dataset collection identifier
         :param version_id: Version identifier
 
-        :return: The list of version tags, or None if the version was not found
+        :return: The list of version tags
+        :raises ValueError: When the version cannot be fetched (not found, or the request failed).
+            Callers rewrite the tags from this list, so a failed read must not look like "no tags"
         """
         version = cls.get_version_by_id(dataset_id=dataset_id, version_id=version_id, only_fields=["id", "tags"])
         if version is None:
-            return None
+            raise ValueError(f"Version not found: {version_id} (dataset={dataset_id})")
         return list(getattr(version, "tags", None) or [])
 
     @classmethod
