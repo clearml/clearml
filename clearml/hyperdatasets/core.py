@@ -889,17 +889,15 @@ class HyperDataset(HyperDatasetManagement):
         Converts a user-provided sequence of tags into a backend-admissible list of tags.
 
         Accepted input formats: space-separated list of tags, any Sequence[str] type.
-        Output type: List[str]
+        Output type: List[str]. Empty tags are dropped, so ``""`` gives an empty list.
 
         :param tags: The list of tags that will be normalized.
 
         :return: A list of strings, each representing a tag.
         """
-        return (
-            tags.split(" ")
-            if isinstance(tags, str)
-            else list(tags)
-        )
+        if isinstance(tags, str):
+            return tags.split()
+        return [tag for tag in tags if tag]
 
     @property
     def version_tags(self) -> List[str]:
@@ -932,9 +930,9 @@ class HyperDataset(HyperDatasetManagement):
         """
         # handles returned by HyperDatasetManagement.get() are not created by __init__, so the cache may not exist
         if reload or getattr(self, "_version_tags", None) is None:
-            self._version_tags = (
-                HyperDatasetManagementBackend.get_version_tags(dataset_id=self.dataset_id, version_id=self.version_id)
-                or []
+            # raises if the tags cannot be read, so add/remove never rewrite the tags from an empty list
+            self._version_tags = HyperDatasetManagementBackend.get_version_tags(
+                dataset_id=self.dataset_id, version_id=self.version_id
             )
         return list(self._version_tags)
 

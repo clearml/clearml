@@ -41,8 +41,8 @@ class HyperDatasetManagement:
         :param version_tags: Select the version by its tags, for example ``["production"]``.
             The filter is applied by the server and uses the same syntax as dataset tag filters:
             a ``"-"`` prefix excludes a tag, and ``"__$all"`` / ``"__$not"`` work as usual.
-            When several versions match, the newest one (by creation time) is returned; for published
-            versions this is the most recently published one. Can be combined with ``version_name``.
+            When several versions match, the newest one is returned: the most recently published one,
+            or with ``include_drafts``, the most recently created one. Can be combined with ``version_name``.
         :param include_drafts: When selecting by ``version_tags``, also consider draft versions.
             By default (``False``) only published versions are considered. Note that the draft that
             continues after a snapshot keeps the creation time of the original draft, so it is
