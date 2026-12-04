@@ -3804,6 +3804,10 @@ class StorageHelper(_StorageHelper):
     """
     use_disk_space_file_size_strategy = deferred_config(transform=_resolve_disk_strategy_enabled)
 
+    # The cache cleanup evicts a temporary download file only after nothing was written to it for this long
+    # (seconds). Until then it may belong to a download that is still running, in this or in another process.
+    _stale_temp_download_seconds = 10 * 60
+
     class CacheConfigs:
         configs = {}
 
@@ -4543,14 +4547,40 @@ class StorageHelper(_StorageHelper):
             if fd is not None:
                 os.close(fd)
 
+    def _is_temp_download_file(self, path):
+        """
+        True if this is the temporary file of a download: "<cache path>_<timestamp>.partially", see
+        _StorageHelper.download_to_file(), or the temporary file a driver writes next to it (boto3 downloads
+        into "<cache path>_<timestamp>.partially.<random>" and renames it when done).
+        """
+        return self._temp_download_suffix in os.path.basename(path)
+
+    def _downloading_now(self, candidate):
+        """
+        True if this process is downloading `candidate` right now: the cached file itself, or the temporary
+        file its download is written to.
+        """
+        # no need for thread safety, worst case we are not synced
+        if candidate in self._path_locks:
+            return True
+        if not self._is_temp_download_file(candidate):
+            return False
+        return any(candidate.startswith(cache_path + "_") for cache_path in list(self._path_locks))
+
     def _delete_cache_candidate(self, candidate, log=None):
         """
         Delete a cache cleanup candidate, unless it was served from the cache since the cleanup scanned the
-        cache folder, or is being served right now (see _touch_cached_file()).
+        cache folder, is being served right now (see _touch_cached_file()), or is still being downloaded.
 
-        The candidate is opened and locked exclusively (non blocking) before its access time is re-read and,
+        The candidate is opened and locked exclusively (non blocking) before its times are re-read and,
         if still older than the cleanup threshold, the file is unlinked while the lock is held. Processes that
         already hold the file open keep reading it (POSIX semantics), only the path disappears.
+
+        A file that is still being downloaded keeps the access time of its creation, so the modification time
+        counts as well: every chunk written moves it. This also covers the downloads of other processes, which
+        _downloading_now() cannot see. Temporary download files get a longer grace period
+        (_stale_temp_download_seconds): on a slow connection the time between two chunks reaching the disk
+        exceeds the cleanup threshold, and deleting the file fails the whole download.
 
         :param candidate: full path of the cached file
         :param log: optional logger
@@ -4569,17 +4599,22 @@ class StorageHelper(_StorageHelper):
                     except OSError:
                         # locking not supported on this file system, best effort below
                         pass
-                atime = os.fstat(fd).st_atime
+                stat = os.fstat(fd)
             else:
                 try:
-                    atime = os.path.getatime(candidate)
+                    stat = os.stat(candidate)
                 except FileNotFoundError:
                     # probably someone else deleted it.
                     return True
                 except OSError:
-                    atime = 0
-            # the access time we sorted by is a snapshot from the folder scan, decide on the current one
-            if time() - atime < self._cleanup_seconds_threshold:
+                    stat = None
+            # the access time we sorted by is a snapshot from the folder scan, decide on the current state:
+            # last served from the cache (access time) or last written to (modification time)
+            last_used = max(stat.st_atime, stat.st_mtime) if stat else 0
+            keep_seconds = self._cleanup_seconds_threshold
+            if self._is_temp_download_file(candidate):
+                keep_seconds = max(keep_seconds, self._stale_temp_download_seconds)
+            if time() - last_used < keep_seconds:
                 return False
 
             for client_name in self._pre_delete_hooks:
@@ -4611,7 +4646,8 @@ class StorageHelper(_StorageHelper):
 
             Candidates are ordered by the access times collected while scanning the cache folder, but the decision
             to delete each one is taken by _delete_cache_candidate() against the file's current state, so a file that
-            was served from the cache after the scan (by this or by any other process) is kept.
+            was served from the cache after the scan (by this or by any other process) is kept, and so is a file
+            that is still being downloaded.
         """
         try:
             used_bytes_limit_enabled = self.cache_size_max_used_bytes > 0
@@ -4684,16 +4720,12 @@ class StorageHelper(_StorageHelper):
                     break
 
                 # check if we are currently downloading this file
-                # (no need for thread safety, worst case we are not synced)
-                if candidate in self._path_locks:
+                if self._downloading_now(candidate):
                     continue
-                elif candidate.endswith(self._temp_download_suffix):
-                    # check if name is in path locks (it will be the non-temp filename)
-                    if [f for f in self._path_locks.keys() if f.startswith(candidate)]:
-                        continue
 
                 if not self._delete_cache_candidate(candidate, log=log):
-                    # served from the cache since the folder scan, or being served right now: keep it
+                    # served from the cache since the folder scan, being served right now,
+                    # or still being downloaded by another process: keep it
                     continue
 
                 # No need to lock cache_size we already locked all cache access
