@@ -3803,14 +3803,8 @@ class StorageHelper(_StorageHelper):
         Overloads the standard StorageHelper and provides local caching support for calls to download_to_file().
     """
     use_disk_space_file_size_strategy = deferred_config(transform=_resolve_disk_strategy_enabled)
-
-    # While a file is downloaded into the cache, "<cache path>.download.lock" exists next to it and the
-    # downloading process holds a shared advisory lock on it, see _lock_download().
+    # "<cache path>.download.lock" is locked for as long as <cache path> is being downloaded, see _lock_download()
     _download_lock_suffix = ".download.lock"
-    # A temporary download file whose download lock is not held (the download died, or it runs where advisory
-    # locks are not available) is evicted by the cache cleanup only after nothing was written to it for this
-    # long (seconds). Until then it may belong to a download that is still running.
-    _stale_temp_download_seconds = 10 * 60
 
     class CacheConfigs:
         configs = {}
@@ -4404,6 +4398,7 @@ class StorageHelper(_StorageHelper):
                 lock = locks[key]
                 self._path_locks_cnt[key] = 1 + self._path_locks_cnt.get(key, 0)
 
+            download_lock = None
             try:
                 lock.acquire()
                 # check if we still need to download the file (someone might already have done that)
@@ -4421,26 +4416,23 @@ class StorageHelper(_StorageHelper):
                 # at this point, we no longer allow direct access because
                 # the path didn't match the `direct_access` config
                 # (checked at the beggining of this function)
-                # the cache cleanup of any process keeps the temporary download file while we hold this lock
                 download_lock = self._lock_download(key)
-                try:
-                    res = super(StorageHelper, self).download_to_file(
-                        remote_path=remote_path,
-                        local_path=key,
-                        overwrite_existing=overwrite_existing,
-                        delete_on_failure=delete_on_failure,
-                        verbose=verbose,
-                        skip_zero_size_check=skip_size_check,
-                        direct_access=False,
-                    )
-                    if res:
-                        # Update cache size according to file size
-                        self._update_cache_file(cache_path, downloaded=True, log=self.log)
-                        return str(cache_path)
-                    return None
-                finally:
-                    self._unlock_download(key, download_lock)
+                res = super(StorageHelper, self).download_to_file(
+                    remote_path=remote_path,
+                    local_path=key,
+                    overwrite_existing=overwrite_existing,
+                    delete_on_failure=delete_on_failure,
+                    verbose=verbose,
+                    skip_zero_size_check=skip_size_check,
+                    direct_access=False,
+                )
+                if res:
+                    # Update cache size according to file size
+                    self._update_cache_file(cache_path, downloaded=True, log=self.log)
+                    return str(cache_path)
+                return None
             finally:
+                self._unlock_download(key, download_lock)
                 # remove lock from list
                 with self._cache_adjustment_lock:
                     self._path_locks_cnt[key] -= 1
@@ -4517,6 +4509,68 @@ class StorageHelper(_StorageHelper):
         except OSError:
             return None
 
+    def _lock_download(self, cache_path):
+        """
+        Hold a shared advisory lock on "<cache path>.download.lock" while `cache_path` is being downloaded, so the
+        cache cleanup of any process keeps its temporary download file, see _delete_cache_candidate().
+        Return the handle for _unlock_download(), None where advisory locks are not available.
+        """
+        if fcntl is None:
+            return None
+        lock_path = str(cache_path) + self._download_lock_suffix
+        for _ in range(3):
+            try:
+                fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666)
+            except OSError:
+                return None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH)
+                if os.fstat(fd).st_nlink:
+                    return fd
+            except OSError:
+                # locking not supported on this file system
+                os.close(fd)
+                try:
+                    os.remove(lock_path)
+                except OSError:
+                    pass
+                return None
+            # removed between the open and the lock (a download that just finished, a cleanup), lock a new file
+            os.close(fd)
+        return None
+
+    def _unlock_download(self, cache_path, download_lock):
+        """Release the lock of _lock_download(), the last process downloading `cache_path` removes the lock file"""
+        if download_lock is None or fcntl is None:
+            return
+        try:
+            # fails while another process is downloading the same file
+            fcntl.flock(download_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.remove(str(cache_path) + self._download_lock_suffix)
+        except OSError:
+            pass
+        finally:
+            os.close(download_lock)
+
+    def _download_in_progress(self, temp_path):
+        """True if the download writing the temporary file `temp_path` is still running, see _lock_download()"""
+        if fcntl is None:
+            return False
+        # "<cache path>_<timestamp>.partially", or the file boto3 downloads into next to it (one more suffix)
+        cache_path = temp_path[: temp_path.rfind("_", 0, temp_path.rfind(self._temp_download_suffix))]
+        fd = self._open_for_lock(cache_path + self._download_lock_suffix)
+        if fd is None:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+        return False
+
     def _touch_cached_file(self, cache_path, log=None):
         """
         Refresh the access time of a cache hit, so the cache cleanup keeps the file, and return True.
@@ -4556,129 +4610,14 @@ class StorageHelper(_StorageHelper):
             if fd is not None:
                 os.close(fd)
 
-    def _download_target(self, path):
-        """
-        If `path` is a work file of a download, return the cached file that is being downloaded, otherwise None.
-        The work files of a download are:
-        - its temporary file, "<cache path>_<timestamp>.partially", see _StorageHelper.download_to_file()
-        - the temporary file a driver writes next to it (boto3 downloads into
-          "<cache path>_<timestamp>.partially.<random>" and renames it when done)
-        - its lock file, "<cache path>.download.lock", see _lock_download()
-        """
-        folder, name = os.path.split(path)
-        if name.endswith(self._download_lock_suffix):
-            return os.path.join(folder, name[:-len(self._download_lock_suffix)])
-        suffix_at = name.rfind(self._temp_download_suffix)
-        timestamp_at = name.rfind("_", 0, suffix_at) if suffix_at > 0 else -1
-        if timestamp_at <= 0:
-            return None
-        return os.path.join(folder, name[:timestamp_at])
-
-    def _downloading_now(self, candidate):
-        """
-        True if this process is downloading `candidate` right now: the cached file itself, or one of the work
-        files of its download.
-        """
-        # no need for thread safety, worst case we are not synced
-        return candidate in self._path_locks or self._download_target(candidate) in self._path_locks
-
-    def _lock_download(self, cache_path):
-        """
-        Mark `cache_path` as being downloaded by this process, for the cache cleanup of every process sharing
-        the cache folder: create "<cache path>.download.lock" and hold a shared advisory lock on it until
-        _unlock_download() is called with the returned handle. The lock goes away with the process, so the
-        cleanup can tell a download that is still running, however long ago it last wrote to its temporary
-        file, from the leftover of a download that died (see _delete_cache_candidate()).
-
-        Several processes downloading the same file share the lock file, the last one to finish removes it.
-
-        :param cache_path: full path of the cached file about to be downloaded
-        :return: handle for _unlock_download(), None if the download could not be locked (advisory locks not
-            available on this platform or file system). The cleanup then goes by the time of the last write.
-        """
-        if fcntl is None:
-            return None
-        lock_path = str(cache_path) + self._download_lock_suffix
-        for _ in range(5):
-            try:
-                fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o666)
-            except OSError:
-                return None
-            try:
-                # wait for a cleanup or a finished download that is deciding about this lock file right now
-                fcntl.flock(fd, fcntl.LOCK_SH)
-                if os.fstat(fd).st_nlink:
-                    return fd
-            except OSError:
-                # locking not supported on this file system, the lock file is of no use to anyone
-                os.close(fd)
-                try:
-                    os.remove(lock_path)
-                except OSError:
-                    pass
-                return None
-            # the lock file was removed between the open and the lock, lock a new one
-            os.close(fd)
-        return None
-
-    def _unlock_download(self, cache_path, download_lock):
-        """
-        Release the lock taken by _lock_download(), and remove the lock file unless another process is
-        downloading the same file and still holds it.
-        """
-        if download_lock is None:
-            return
-        lock_path = str(cache_path) + self._download_lock_suffix
-        try:
-            if fcntl is not None:
-                # fails if someone else holds the lock, then the lock file is theirs to remove
-                fcntl.flock(download_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                ours, linked = os.fstat(download_lock), os.stat(lock_path)
-                if (ours.st_dev, ours.st_ino) == (linked.st_dev, linked.st_ino):
-                    os.remove(lock_path)
-        except OSError:
-            pass
-        finally:
-            os.close(download_lock)
-
-    def _download_lock_held(self, cache_path):
-        """
-        True if some process is downloading `cache_path` right now, i.e. holds the lock of _lock_download().
-        False also when this cannot be told (no lock file, advisory locks not available).
-        """
-        fd = self._open_for_lock(str(cache_path) + self._download_lock_suffix)
-        if fd is None:
-            return False
-        try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return False
-        except BlockingIOError:
-            return True
-        except OSError:
-            # locking not supported on this file system
-            return False
-        finally:
-            os.close(fd)
-
     def _delete_cache_candidate(self, candidate, log=None):
         """
         Delete a cache cleanup candidate, unless it was served from the cache since the cleanup scanned the
-        cache folder, is being served right now (see _touch_cached_file()), or is still being downloaded.
+        cache folder, or is being served right now (see _touch_cached_file()).
 
-        The candidate is opened and locked exclusively (non blocking) before its times are re-read and,
+        The candidate is opened and locked exclusively (non blocking) before its access time is re-read and,
         if still older than the cleanup threshold, the file is unlinked while the lock is held. Processes that
         already hold the file open keep reading it (POSIX semantics), only the path disappears.
-
-        A file that is still being downloaded keeps the access time of its creation, so the modification time
-        counts as well: every chunk written moves it. This also covers the downloads of other processes, which
-        _downloading_now() cannot see.
-
-        The work files of a download (see _download_target()) are kept for as long as the download lock of
-        their cached file is held by any process, see _lock_download(): deleting the temporary file fails the
-        whole download, and on a slow connection the time between two chunks reaching the disk can be anything.
-        When the lock is not held they get a longer grace period (_stale_temp_download_seconds), for the
-        downloads that run where advisory locks are not available.
 
         :param candidate: full path of the cached file
         :param log: optional logger
@@ -4697,30 +4636,20 @@ class StorageHelper(_StorageHelper):
                     except OSError:
                         # locking not supported on this file system, best effort below
                         pass
-                stat = os.fstat(fd)
+                atime = os.fstat(fd).st_atime
             else:
                 try:
-                    stat = os.stat(candidate)
+                    atime = os.path.getatime(candidate)
                 except FileNotFoundError:
                     # probably someone else deleted it.
                     return True
                 except OSError:
-                    stat = None
-            # the access time we sorted by is a snapshot from the folder scan, decide on the current state:
-            # last served from the cache (access time) or last written to (modification time)
-            last_used = max(stat.st_atime, stat.st_mtime) if stat else 0
-            keep_seconds = self._cleanup_seconds_threshold
-            download_target = self._download_target(candidate)
-            if download_target is not None:
-                keep_seconds = max(keep_seconds, self._stale_temp_download_seconds)
-            if time() - last_used < keep_seconds:
+                    atime = 0
+            # the access time we sorted by is a snapshot from the folder scan, decide on the current one
+            if time() - atime < self._cleanup_seconds_threshold:
                 return False
-            # the lock file itself was decided by the exclusive lock we took on it above
-            if (
-                download_target is not None
-                and not candidate.endswith(self._download_lock_suffix)
-                and self._download_lock_held(download_target)
-            ):
+            # the temporary file of a download that is still running, in this or in another process
+            if self._temp_download_suffix in candidate and self._download_in_progress(candidate):
                 return False
 
             for client_name in self._pre_delete_hooks:
@@ -4752,8 +4681,7 @@ class StorageHelper(_StorageHelper):
 
             Candidates are ordered by the access times collected while scanning the cache folder, but the decision
             to delete each one is taken by _delete_cache_candidate() against the file's current state, so a file that
-            was served from the cache after the scan (by this or by any other process) is kept, and so is a file
-            that is still being downloaded.
+            was served from the cache after the scan (by this or by any other process) is kept.
         """
         try:
             used_bytes_limit_enabled = self.cache_size_max_used_bytes > 0
@@ -4826,12 +4754,16 @@ class StorageHelper(_StorageHelper):
                     break
 
                 # check if we are currently downloading this file
-                if self._downloading_now(candidate):
+                # (no need for thread safety, worst case we are not synced)
+                if candidate in self._path_locks:
                     continue
+                elif self._temp_download_suffix in candidate:
+                    # check if name is in path locks (it will be the non-temp filename)
+                    if [f for f in self._path_locks.keys() if candidate.startswith(f)]:
+                        continue
 
                 if not self._delete_cache_candidate(candidate, log=log):
-                    # served from the cache since the folder scan, being served right now,
-                    # or still being downloaded by another process: keep it
+                    # served from the cache since the folder scan, or being served right now: keep it
                     continue
 
                 # No need to lock cache_size we already locked all cache access
