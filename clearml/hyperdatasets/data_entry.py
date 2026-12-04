@@ -115,6 +115,16 @@ class DataEntry:
         """
         self._sub_entries.update({sub_entry.name: sub_entry for sub_entry in sub_entries})
 
+    def get(self, name: str, default: Any = None) -> Optional["DataSubEntry"]:
+        """
+        Return the sub-entry registered under the given name.
+
+        :param name: Sub-entry name, as passed to ``DataSubEntry(name=...)``.
+        :param default: Value returned when no sub-entry has that name.
+        :return: The matching sub-entry, or ``default`` when it does not exist.
+        """
+        return self._sub_entries.get(name, default)
+
     def set_vector(
         self,
         vector: Sequence[Any],
@@ -285,6 +295,31 @@ class DataEntry:
         :return: Iterator of sub-entries contained in this entry
         """
         return iter(self._sub_entries.values())
+
+    def __getitem__(self, name: str) -> "DataSubEntry":
+        """
+        Return the sub-entry registered under the given name.
+
+        :param name: Sub-entry name, as passed to ``DataSubEntry(name=...)``.
+        :return: The matching sub-entry
+        :raises KeyError: When no sub-entry has that name. Use ``get()`` to receive a default instead.
+        """
+        return self._sub_entries[name]
+
+    def __contains__(self, item: Any) -> bool:
+        """
+        Check whether a sub-entry is attached to this entry.
+
+        :param item: A sub-entry name, or a ``DataSubEntry`` object.
+        :return: True when a sub-entry with that name (or that sub-entry object) is attached
+        """
+        if isinstance(item, DataSubEntry):
+            return item in self._sub_entries.values()
+        try:
+            return item in self._sub_entries
+        except TypeError:
+            # unhashable objects can never be a sub-entry name
+            return False
 
     @property
     def id(self) -> str:
