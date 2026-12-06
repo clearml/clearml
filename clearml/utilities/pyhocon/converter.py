@@ -2,7 +2,7 @@ import json
 import re
 import sys
 
-from . import ConfigFactory
+from . import ConfigFactory, ConfigParser
 from .config_tree import ConfigQuotedString
 from .config_tree import ConfigSubstitution
 from .config_tree import ConfigTree
@@ -300,7 +300,8 @@ class HOCONConverter(object):
 
         if input_file is None:
             content = sys.stdin.read()
-            config = ConfigFactory.parse_string(content)
+            # same as an input file: this is the user's own input, not content received from a server
+            config = ConfigParser._parse(content, trusted=True)  # noqa
         else:
             config = ConfigFactory.parse_file(input_file)
 
