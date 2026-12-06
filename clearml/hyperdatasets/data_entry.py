@@ -3,7 +3,21 @@ import logging
 import uuid
 from collections import deque
 
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Type, TypeVar
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    KeysView,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Type,
+    TypeVar,
+    Union,
+    overload,
+)
 
 from clearml.storage.manager import StorageManagerDiskSpaceFileSizeStrategy
 
@@ -99,8 +113,16 @@ class DataEntry:
         """
         Container for a logical frame composed of one or more sub-entries.
 
+        Sub-entries are registered under their name, which is unique per entry, and can be looked up
+        dict-style: ``entry["name"]``, ``entry.get("name")`` and ``"name" in entry``.
+
         :param data_entry_id: Explicit entry identifier to reuse.
         :param metadata: Metadata dictionary stored on the frame.
+
+        .. note::
+            Unlike a ``dict``, iterating an entry (``for sub_entry in entry``) yields the sub-entry
+            objects, not their names, so ``for key in entry: entry[key]`` raises ``KeyError``.
+            Use ``keys()`` to iterate over the names.
         """
         self._id = data_entry_id or uuid.uuid4().hex
         self._sub_entries: Dict[str, "DataSubEntry"] = {}
@@ -112,18 +134,52 @@ class DataEntry:
         Attach the provided sub-entry objects, indexed by their name.
 
         :param sub_entries: Iterable of sub-entry instances to register.
+
+        .. note::
+            Names are unique per entry. A sub-entry whose name is already registered (on this entry,
+            or earlier in ``sub_entries``) silently replaces the previous one, keeping its position
+            in the iteration order. Only the last sub-entry added under a name is stored, and it is
+            the one returned by ``entry[name]`` / ``get()``.
         """
         self._sub_entries.update({sub_entry.name: sub_entry for sub_entry in sub_entries})
 
-    def get(self, name: str, default: Any = None) -> Optional["DataSubEntry"]:
+    @overload
+    def get(self, name: str) -> Optional["DataSubEntry"]:
+        ...
+
+    @overload
+    def get(self, name: str, default: _T) -> Union["DataSubEntry", _T]:
+        ...
+
+    def get(self, name: str, default: Any = None) -> Any:
         """
         Return the sub-entry registered under the given name.
 
+        If several sub-entries were added under the same name, the last one added is returned
+        (see ``add_sub_entries()``).
+
         :param name: Sub-entry name, as passed to ``DataSubEntry(name=...)``.
         :param default: Value returned when no sub-entry has that name.
-        :return: The matching sub-entry, or ``default`` when it does not exist.
+        :return: The matching sub-entry, or ``default`` when it does not exist. Never raises: anything
+            that is not the name of an attached sub-entry (including non-string or unhashable objects)
+            returns ``default``.
         """
-        return self._sub_entries.get(name, default)
+        try:
+            return self._sub_entries.get(name, default)
+        except TypeError:
+            # unhashable objects can never be a sub-entry name
+            return default
+
+    def keys(self) -> KeysView[str]:
+        """
+        Return the names of the attached sub-entries, i.e. the keys accepted by ``entry[name]`` / ``get()``.
+
+        Iterating the entry itself yields the sub-entry objects, so use this to iterate over the names:
+        ``for name in entry.keys(): entry[name]``.
+
+        :return: A set-like view of the sub-entry names, in the same order as the sub-entries are iterated
+        """
+        return self._sub_entries.keys()
 
     def set_vector(
         self,
@@ -293,6 +349,10 @@ class DataEntry:
         Iterate over the sub-entry objects in insertion order.
 
         :return: Iterator of sub-entries contained in this entry
+
+        .. note::
+            Unlike a ``dict``, this yields the sub-entry objects and not their names.
+            Use ``keys()`` to iterate over the names accepted by ``entry[name]``.
         """
         return iter(self._sub_entries.values())
 
@@ -300,21 +360,43 @@ class DataEntry:
         """
         Return the sub-entry registered under the given name.
 
+        Lookup is by name only, not by position and not by sub-entry object. Since iterating an entry
+        yields the sub-entry objects (not their names), ``for key in entry: entry[key]`` raises ``KeyError``;
+        iterate over ``entry.keys()`` instead, or use ``entry.sub_data_entries[i]`` for positional access.
+
+        If several sub-entries were added under the same name, the last one added is returned
+        (see ``add_sub_entries()``).
+
         :param name: Sub-entry name, as passed to ``DataSubEntry(name=...)``.
         :return: The matching sub-entry
-        :raises KeyError: When no sub-entry has that name. Use ``get()`` to receive a default instead.
+        :raises KeyError: When no sub-entry has that name (this includes ``entry[0]``, ``entry[None]`` and
+            ``entry[sub_entry]``). Use ``get()`` to receive a default instead.
+        :raises TypeError: When ``name`` is an unhashable object (for example a list), which can never
+            be a sub-entry name.
         """
-        return self._sub_entries[name]
+        try:
+            return self._sub_entries[name]
+        except TypeError:
+            raise TypeError(
+                "DataEntry sub-entries are looked up by name (str); "
+                f"a {type(name).__name__!r} object cannot be a sub-entry name"
+            ) from None
 
     def __contains__(self, item: Any) -> bool:
         """
         Check whether a sub-entry is attached to this entry.
 
+        A ``DataSubEntry`` object is matched by identity: it is contained only when that very object is
+        the one registered under its name. A different sub-entry with the same name (for example one
+        that belongs to another entry, or one that was since replaced) is not contained, even though
+        its name is. Never raises: anything else that is not the name of an attached sub-entry
+        (including non-string or unhashable objects) is not contained.
+
         :param item: A sub-entry name, or a ``DataSubEntry`` object.
         :return: True when a sub-entry with that name (or that sub-entry object) is attached
         """
         if isinstance(item, DataSubEntry):
-            return item in self._sub_entries.values()
+            return self.get(item.name) is item
         try:
             return item in self._sub_entries
         except TypeError:
