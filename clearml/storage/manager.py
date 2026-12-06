@@ -382,7 +382,46 @@ class StorageManager:
 
         :return: Path to downloaded file, or ``None`` on error.
 
-        :raise ValueError: If the remote path would be saved outside of ``local_folder`` (path traversal).
+        :raise ValueError: If the remote path would not be saved as a file inside ``local_folder`` (path traversal).
+            If ``silence_errors`` is ``True``, the file is not downloaded and ``None`` is returned instead.
+        """
+        if not local_folder:
+            local_folder = CacheManager.get_cache_manager().get_cache_folder()
+        try:
+            local_path = cls._get_download_local_path(remote_url, local_folder)
+        except ValueError as ex:
+            if not silence_errors:
+                raise
+            # a rejected path is reported even when errors are silenced: someone might be tampering with the storage
+            LoggerRoot.get_base_logger().error(f"Not downloading {remote_url!r}: {' '.join(str(ex).splitlines())}")
+            return None
+        helper = cls.storage_helper.get(remote_url)
+
+        return helper.download_to_file(
+            remote_url,
+            local_path,
+            overwrite_existing=overwrite,
+            skip_zero_size_check=skip_zero_size_check,
+            silence_errors=silence_errors,
+        )
+
+    @classmethod
+    def _get_download_local_path(cls, remote_url: str, local_folder: Union[str, Path]) -> str:
+        """
+        Get the local path ``download_file`` saves a remote file to: the path of the file inside its storage
+        (e.g. the object key inside the bucket) is recreated under ``local_folder``.
+
+        The remote path is not trusted (anyone with write access to the storage controls the object keys), so it is
+        verified to point to a file inside ``local_folder``. The check is lexical: ``local_folder`` and the links it
+        already contains belong to the caller and are followed as they are.
+
+        :param remote_url: URL of the remote file
+        :param local_folder: Local target folder
+
+        :return: Local path of the file, inside ``local_folder``
+
+        :raise ValueError: If the remote path does not point to a file inside ``local_folder``, e.g.
+            ``data/../../../.ssh/authorized_keys`` or an absolute path
         """
 
         def remove_prefix_from_str(target_str: str, prefix_to_be_removed: str) -> str:
@@ -393,23 +432,22 @@ class StorageManager:
         longest_configured_url = cls.storage_helper._resolve_base_url(remote_url)  # noqa
         bucket_path = remove_prefix_from_str(remote_url[len(longest_configured_url) :], "/")
 
-        if not local_folder:
-            local_folder = CacheManager.get_cache_manager().get_cache_folder()
-        local_folder = Path(local_folder).expanduser().absolute()
-        # normalize lexically (collapse "." and "..") so that the path we verify is the path we write to
-        local_path = os.path.normpath(str(local_folder / bucket_path))
-        # the remote object key is not trusted (anyone with write access to the bucket controls it):
-        # make sure it cannot escape the target folder, e.g. "data/../../../.ssh/authorized_keys" or an absolute path
-        flag_path_traversal_vulnerability(target_folder=str(local_folder), target_file_path=local_path)
-        helper = cls.storage_helper.get(remote_url)
-
-        return helper.download_to_file(
-            remote_url,
-            local_path,
-            overwrite_existing=overwrite,
-            skip_zero_size_check=skip_zero_size_check,
-            silence_errors=silence_errors,
-        )
+        local_folder = str(Path(local_folder).expanduser().absolute())
+        # collapse the "." and ".." of the remote path (lexically), so that the path we verify is the path we write to
+        local_path = os.path.join(local_folder, os.path.normpath(bucket_path) if bucket_path else os.curdir)
+        flag_path_traversal_vulnerability(target_folder=local_folder, target_file_path=local_path)
+        # e.g. "data/..": downloading to it would use a temporary file next to (i.e. outside of) the target folder
+        if os.path.abspath(local_path) == os.path.abspath(local_folder):
+            raise ValueError(
+                "\n".join(
+                    [
+                        "Remote path does not point to a file inside the target folder!",
+                        f"Target folder: {local_folder!r}",
+                        f"Remote path: {bucket_path!r}",
+                    ]
+                )
+            )
+        return local_path
 
     @classmethod
     def exists_file(cls, remote_url: str) -> bool:
@@ -479,7 +517,11 @@ class StorageManager:
         :param max_workers: Number of worker threads for parallel downloads. If ``None`` (default), uses the number
              of logical CPU cores in the system (default Python behavior).
 
-        :return: Target local folder
+        :return: Target local folder, or ``None`` on error.
+
+        :raise ValueError: If any of the remote files would not be saved inside ``local_folder`` (path traversal).
+            Such files are never downloaded and are always reported in the log. The rest of the files are downloaded
+            before the error is raised. If ``silence_errors`` is ``True``, ``None`` is returned instead.
         """
 
         base_logger = LoggerRoot.get_base_logger()
@@ -498,6 +540,7 @@ class StorageManager:
 
         helper = cls.storage_helper.get(remote_url)
         results = []
+        rejected = []
 
         with ThreadPool(processes=max_workers) as pool:
             for path in helper.list(prefix=remote_url):
@@ -507,6 +550,14 @@ class StorageManager:
                     else f"{helper.base_url.rstrip('/')}/{path.lstrip('/')}"
                 )
                 if match_wildcard and not fnmatch.fnmatch(remote_path, match_wildcard):
+                    continue
+                # the listed paths are not trusted: skip (and report, even when errors are silenced) the ones that
+                # would be saved outside of the target folder, and fail once the rest of the files are downloaded
+                try:
+                    cls._get_download_local_path(remote_path, local_folder)
+                except ValueError as ex:
+                    base_logger.error(f"Not downloading {remote_path!r}: {' '.join(str(ex).splitlines())}")
+                    rejected.append(remote_path)
                     continue
                 results.append(
                     (
@@ -529,9 +580,17 @@ class StorageManager:
                 except Exception as ex:
                     if not silence_errors:
                         base_logger.error(
-                            f"Failed downloading {remote_path}: {ex}",
+                            f"Failed downloading {remote_path!r}: {ex}",
                             exc_info=base_logger.isEnabledFor(logging.DEBUG),
                         )
+        if rejected:
+            if silence_errors:
+                return None
+            raise ValueError(
+                "Path traversal detected! {} remote file(s) would not be saved inside {!r} and were not downloaded: "
+                "{}".format(len(rejected), str(local_folder), ", ".join(repr(r) for r in rejected[:10]))
+                + (" ..." if len(rejected) > 10 else "")
+            )
         if not results and not silence_errors:
             LoggerRoot.get_base_logger().warning(f"Did not download any files matching {remote_url}")
         return local_folder
