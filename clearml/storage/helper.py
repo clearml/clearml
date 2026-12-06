@@ -74,6 +74,7 @@ from ..backend_config.bucket_config import (
     AzureContainerConfig,
     S3BucketConfig,
 )
+from .filepaths import is_within_directory
 from .size import format_size
 from ..config import config, deferred_config, SESSION_CACHE_FILE, CLEARML_CACHE_DIR, DEFAULT_CACHE_DIR
 from ..debugging import get_logger
@@ -4231,11 +4232,18 @@ class StorageHelper(_StorageHelper):
         if scheme == 'http':
             scheme = 'https'
         netloc = netloc.replace(":", ".") if netloc else ''
+        # the url is not trusted (e.g. the object key is controlled by anyone with write access to the bucket):
+        # make sure none of its parts can point outside of the cache folder
+        scheme, netloc, filename = [
+            self.__class__._contain_cache_path_part(part) for part in (scheme or "", netloc, filename)
+        ]
+        cache_root = os.path.join(str(self.cache_dir), base_local_path or "")
         # notice that os.path will handle '/' in windows as if it was backslash '\\'
-        return os.path.join(
-            str(self.cache_dir),
-            self.__class__._safe_os_join(base_local_path or "", scheme or "", netloc, filename),
-        )
+        cache_path = os.path.join(cache_root, self.__class__._safe_os_join(scheme, netloc, filename))
+        # should never happen (see above), but an escaping cache path must not be used whatever the reason is
+        if not is_within_directory(cache_root, cache_path):
+            raise ValueError(f"Cache path of {canonized_url!r} is outside of the cache folder {cache_root!r}")
+        return cache_path
 
     def _multi_cache_download(
         self,
@@ -4925,6 +4933,28 @@ class StorageHelper(_StorageHelper):
     @staticmethod
     def _do_touch_file(file_path):
         Path(file_path).touch()
+
+    @staticmethod
+    def _contain_cache_path_part(part):
+        # type: (str) -> str
+        """
+        Make a part of a URL (scheme / netloc / path) safe to be joined under the cache folder: the part is made
+        relative and its ".." components are encoded, so that the joined path cannot climb out of the cache folder.
+        The ".." components are encoded and not collapsed, because "a/../b" and "b" are different remote objects
+        that must not end up sharing (and overwriting) the same cache entry.
+
+        :param part: The part of the URL
+        :return: The part of the URL, safe to be joined under the cache folder
+        """
+        if not part:
+            return part
+        # on Windows the backslash is a path separator as well
+        separators = "/\\" if os.sep == "\\" else "/"
+        part = part.lstrip(separators)
+        if ".." not in part:
+            return part
+        not_a_separator = "[^{}]".format(re.escape(separators))
+        return re.sub(r"(?<!{0})\.\.(?!{0})".format(not_a_separator), "%2E%2E", part)
 
     @staticmethod
     def _safe_os_join(*paths):
