@@ -34,9 +34,11 @@ SUPPRESS_UPDATE_MESSAGE_ENV_VAR = EnvEntry(
 
 MAX_SERIES_PER_METRIC = EnvEntry("CLEARML_MAX_SERIES_PER_METRIC", default=100, type=int)
 
-# HttpRouter local proxy connection limits, override sdk.router.max_connections / max_keepalive_connections
-ROUTER_MAX_CONNECTIONS = EnvEntry("CLEARML_ROUTER_MAX_CONNECTIONS", type=int)
-ROUTER_MAX_KEEPALIVE_CONNECTIONS = EnvEntry("CLEARML_ROUTER_MAX_KEEPALIVE_CONNECTIONS", type=int)
+# HttpRouter local proxy connection settings, override sdk.router.max_connections / max_keepalive_connections /
+# pool_timeout. Read as strings: the proxy parses them and, unlike an EnvEntry with a type, fails on an invalid value
+ROUTER_MAX_CONNECTIONS = EnvEntry("CLEARML_ROUTER_MAX_CONNECTIONS")
+ROUTER_MAX_KEEPALIVE_CONNECTIONS = EnvEntry("CLEARML_ROUTER_MAX_KEEPALIVE_CONNECTIONS")
+ROUTER_POOL_TIMEOUT = EnvEntry("CLEARML_ROUTER_POOL_TIMEOUT")
 
 # values are 0/None (task per node), 1/2 (multi-node reporting, colored console), -1 (only report rank 0 node)
 ENV_MULTI_NODE_SINGLE_TASK = EnvEntry("CLEARML_MULTI_NODE_SINGLE_TASK", type=int, default=None)

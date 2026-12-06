@@ -58,6 +58,7 @@ class HttpRouter:
         enable_streaming: bool = True,
         max_connections: Optional[int] = None,
         max_keepalive_connections: Optional[int] = None,
+        pool_timeout: Optional[float] = None,
     ) -> None:
         """
         Set the parameters with which the local proxy is initialized.
@@ -70,17 +71,29 @@ class HttpRouter:
         :param access_log: If ``True``, enable the access log. If ``False``, disable it.
         :param enable_streaming: If ``True``, enable streaming of responses with the ``transfer-encoding``
             header set. If ``False``, no response will be streamed.
-        :param max_connections: The maximum number of concurrent connections the proxy opens to the target
-            of each local route (and to ``default_target``). Requests over this limit wait in the proxy until
-            a connection is released. ``-1`` (or any value below 1) means no limit.
+        :param max_connections: The maximum number of requests the proxy forwards at the same time, each over
+            its own connection, to the target of each local route (and to ``default_target``). A request over
+            this limit waits for a free connection for up to ``pool_timeout`` seconds. Must be at least ``1``,
+            or ``-1`` for no limit. Every request in flight holds two file descriptors (the client's socket and
+            the target's): before raising the limit or removing it, check the open files limit of the process
+            (``ulimit -n``) as described next to ``sdk.router.max_connections`` in the configuration file.
             If ``None`` (default), use the ``CLEARML_ROUTER_MAX_CONNECTIONS`` environment variable if set,
-            otherwise ``sdk.router.max_connections`` from the configuration file (no limit by default).
+            otherwise ``sdk.router.max_connections`` from the configuration file (200 by default).
         :param max_keepalive_connections: The maximum number of idle connections the proxy keeps open to
-            a target for reuse. ``0`` means connections are never reused, a negative value means no limit.
-            Large values slow the proxy down when a burst of requests arrives.
+            a target for reuse. ``0`` means no idle connection is kept (connections are never reused),
+            ``-1`` means no limit. Large values slow the proxy down when a burst of requests arrives.
             If ``None`` (default), use the ``CLEARML_ROUTER_MAX_KEEPALIVE_CONNECTIONS`` environment variable
             if set, otherwise ``sdk.router.max_keepalive_connections`` from the configuration file
             (20 by default).
+        :param pool_timeout: The number of seconds a request waits for a free connection when
+            ``max_connections`` requests are already being forwarded to its target. After that the proxy answers
+            the request with ``503 Service Unavailable`` and logs a warning. ``0`` means requests never wait,
+            ``-1`` means no limit (requests wait for as long as it takes, as the proxy used to do).
+            If ``None`` (default), use the ``CLEARML_ROUTER_POOL_TIMEOUT`` environment variable if set,
+            otherwise ``sdk.router.pool_timeout`` from the configuration file (30 seconds by default).
+
+        An invalid value in any of the last three parameters, in their environment variables or in the
+        configuration file raises a ``ValueError`` when the local proxy is started.
         """
         self._proxy_params["port"] = incoming_port or HttpProxy.DEFAULT_PORT
         self._proxy_params["default_target"] = default_target
@@ -89,6 +102,7 @@ class HttpRouter:
         self._proxy_params["enable_streaming"] = enable_streaming
         self._proxy_params["max_connections"] = max_connections
         self._proxy_params["max_keepalive_connections"] = max_keepalive_connections
+        self._proxy_params["pool_timeout"] = pool_timeout
 
     def start_local_proxy(self) -> None:
         """
