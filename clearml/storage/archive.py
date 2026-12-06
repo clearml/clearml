@@ -85,8 +85,9 @@ def flag_path_traversal_vulnerability(
         raise ValueError(
             "\n".join([
                 "Path traversal detected!",
-                f"Target folder: '{target_folder}'",
-                f"Target path: '{target_file_path}'",
+                # the target path is not trusted: escape it (e.g. newlines) before it reaches logs / terminals
+                f"Target folder: {str(target_folder)!r}",
+                f"Target path: {str(target_file_path)!r}",
             ])
         )
 
@@ -109,7 +110,7 @@ def flag_symlink_escape_vulnerability(
     ):
         raise ValueError(
             "\n".join([
-                f"Link target escapes target_folder '{target_folder}': ",
-                f"{target_file_path} -> {symlink_target}",
+                f"Link target escapes target_folder {str(target_folder)!r}: ",
+                f"{str(target_file_path)!r} -> {str(symlink_target)!r}",
             ])
         )
