@@ -1371,6 +1371,18 @@ class Dataset:
 
         :return: dict representing the genealogy dag graph of the current dataset.
         """
+        # The file dependency graph can omit versions that no longer supply files.
+        try:
+            dataset_struct = self._task.get_configuration_object_as_dict(Dataset.__dataset_struct)
+            if dataset_struct:
+                graph = {
+                    node["job_id"]: [dataset_struct[p]["job_id"] for p in node["parents"]]
+                    for node in dataset_struct.values()
+                }
+                if self._id in graph:
+                    return graph
+        except Exception as e:
+            LoggerRoot.get_base_logger().warning(f"Could not read dataset dependency graph. Error is: {e}")
         return deepcopy(self._dependency_graph)
 
     def verify_dataset_hash(
@@ -2418,14 +2430,7 @@ class Dataset:
         Repair dependency graph via the Dataset Struct configuration object.
         Might happen for datasets with external files in old clearml versions
         """
-        try:
-            dataset_struct = self._task.get_configuration_object_as_dict(Dataset.__dataset_struct)
-            new_dependency_graph = {}
-            for dataset in dataset_struct.values():
-                new_dependency_graph[dataset["job_id"]] = [dataset_struct[p]["job_id"] for p in dataset["parents"]]
-            self._dependency_graph = new_dependency_graph
-        except Exception as e:
-            LoggerRoot.get_base_logger().warning(f"Could not repair dependency graph. Error is: {e}")
+        self._dependency_graph = self.get_dependency_graph()
 
     def _update_dependency_graph(self) -> None:
         """
