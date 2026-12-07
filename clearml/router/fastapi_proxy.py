@@ -1,5 +1,4 @@
 import asyncio
-import functools
 import logging
 import math
 import threading
@@ -12,16 +11,34 @@ import anyio
 import fastapi
 import httpx
 import uvicorn
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.routing import Match
+from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.websockets import WebSocketState
 
 from .route import Route
 from ..backend_config import EnvEntry
 from ..config import config
 from ..config.defs import ROUTER_MAX_CONNECTIONS, ROUTER_MAX_KEEPALIVE_CONNECTIONS, ROUTER_POOL_TIMEOUT
 from ..utilities.process.mp import SafeQueue
+from .websocket_client import ConnectionClosed, WebSocketRejected, connect_websocket
+
+
+def _get_close_code(code: Optional[int]) -> int:
+    """
+    Return the code to close one side of a relayed WebSocket connection with, given the code
+    the other side was closed with.
+    """
+    if code is None or code == 1005:
+        # Closed without a code
+        return 1000
+    if (1000 <= code <= 1014 and code not in (1004, 1006)) or 3000 <= code <= 4999:
+        return code
+    # The connection was dropped (1006), failed (1015) or the code is not a valid one. None of these
+    # can be sent, so report an error
+    return 1011
 
 
 class _Session(httpx.AsyncClient):
@@ -380,6 +397,136 @@ class FastAPIProxy:
                 pass
         return fastapi_response
 
+    def _create_default_websocket_route(self) -> None:
+        proxy = self
+
+        class DefaultWebSocketRouteMiddleware:
+            # The middleware of the default route for HTTP requests is not called for WebSocket connections
+            def __init__(self, app: ASGIApp) -> None:
+                self.app = app
+
+            async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+                if scope["type"] != "websocket" or any(
+                    route.matches(scope)[0] == Match.FULL for route in proxy.app.router.routes
+                ):
+                    await self.app(scope, receive, send)
+                    return
+                websocket = WebSocket(scope, receive, send)
+                await proxy._forward_websocket(websocket, proxy._default_target + websocket.url.path)
+
+        self.app.add_middleware(DefaultWebSocketRouteMiddleware)
+
+    async def proxy_websocket(self, websocket: WebSocket, source_path: str) -> None:
+        route_data = self.routes.get(source_path)
+        if not route_data:
+            await websocket.send_denial_response(Response(status_code=404))
+            return
+        path = websocket.path_params.get("path")
+        await self._forward_websocket(
+            websocket,
+            f"{route_data.target_url}/{path}" if path else route_data.target_url,
+            route=route_data,
+        )
+
+    async def _forward_websocket(self, websocket: WebSocket, url: str, route: Optional[Route] = None) -> None:
+        """
+        Connect a WebSocket client of the proxy to a target, then relay their messages until one of them
+        closes the connection. The client is answered only once the target answered the proxy: it is accepted
+        with the subprotocol the target selected, or rejected with the response the target rejected the proxy with.
+        """
+        query = websocket.scope.get("query_string")
+        if query:
+            url = "{}?{}".format(url, query.decode("latin-1"))
+        # Take the "websocket.connect" event. Until the client is accepted, the next event is its disconnection
+        await websocket.receive()
+        client_event = asyncio.ensure_future(websocket.receive())
+        connection = asyncio.ensure_future(
+            connect_websocket(url, websocket.headers.items(), websocket.scope.get("subprotocols"))
+        )
+        try:
+            if route:
+                route.on_websocket_request()
+            await asyncio.wait([client_event, connection], return_when=asyncio.FIRST_COMPLETED)
+            if not connection.done():
+                # The client disconnected before the target answered
+                return
+            rejection = None
+            try:
+                upstream = connection.result()
+            except WebSocketRejected as e:
+                rejection = e
+            # The target answered: as for an HTTP request, a rejection is a response as well
+            if route:
+                route.on_websocket_response()
+            if rejection:
+                await websocket.send_denial_response(
+                    Response(rejection.body, status_code=rejection.status_code, media_type=rejection.content_type)
+                )
+                return
+            await websocket.accept(subprotocol=upstream.subprotocol)
+            await self._relay_websocket(websocket, upstream, client_event)
+        finally:
+            client_event.cancel()
+            if not connection.done():
+                connection.cancel()
+            elif not connection.cancelled() and connection.exception() is None:
+                # Relaying closes the connection to the target: this has an effect only if it failed,
+                # or if the client could not be accepted
+                await connection.result().close(1011)
+
+    @staticmethod
+    async def _relay_websocket(websocket: WebSocket, upstream: Any, client_event: asyncio.Future) -> None:
+        """
+        Relay the messages of an accepted client and of the target it is connected to. When one of them
+        closes the connection, close the connection to the other one with the same code and reason.
+
+        :param websocket: The connection of the client to the proxy
+        :param upstream: The connection of the proxy to the target
+        :param client_event: The next event of the client, pending since before the client was accepted
+        """
+
+        async def client_to_target() -> Optional[dict]:
+            # Returns the event of the client disconnecting, None if the target closed the connection first
+            message = await client_event
+            try:
+                while message["type"] == "websocket.receive":
+                    text = message.get("text")
+                    await upstream.send(message["bytes"] if text is None else text)
+                    message = await websocket.receive()
+            except ConnectionClosed:
+                return None
+            return message
+
+        async def target_to_client() -> None:
+            # Returns when the target closed the connection, or when the client is gone
+            try:
+                async for message in upstream:
+                    if isinstance(message, str):
+                        await websocket.send_text(message)
+                    else:
+                        await websocket.send_bytes(message)
+            except (ConnectionClosed, WebSocketDisconnect):
+                pass
+
+        from_client = asyncio.ensure_future(client_to_target())
+        from_target = asyncio.ensure_future(target_to_client())
+        try:
+            done, _ = await asyncio.wait([from_client, from_target], return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            from_client.cancel()
+            from_target.cancel()
+        # Let the canceled relay finish, and raise the error of a relay that failed
+        await asyncio.wait([from_client, from_target])
+        for relay in done:
+            relay.result()
+        disconnect = from_client.result() if from_client in done else None
+        if disconnect or websocket.application_state != WebSocketState.CONNECTED:
+            # The client closed the connection, or is gone without closing it
+            disconnect = disconnect or {}
+            await upstream.close(_get_close_code(disconnect.get("code", 1006)), disconnect.get("reason") or "")
+        else:
+            await websocket.close(_get_close_code(upstream.close_code), upstream.close_reason)
+
     def add_route(
         self,
         source: str,
@@ -424,22 +571,18 @@ class FastAPIProxy:
         if self._in_subprocess:
             self.routes[source].start_endpoint_telemetry()
         if should_add_route:
-            self.app.add_api_route(
-                source,
-                functools.partial(
-                    self.proxy,
-                    source_path=source,
-                ),
-                methods=self.ALL_REST_METHODS,
-            )
-            self.app.add_api_route(
-                source.rstrip("/") + "/{path:path}",
-                functools.partial(
-                    self.proxy,
-                    source_path=source,
-                ),
-                methods=self.ALL_REST_METHODS,
-            )
+            # The endpoints are plain coroutine functions whose only parameter is the request or the WebSocket.
+            # FastAPI takes the value of any other parameter from the query string of the request, and its older
+            # versions do not await a functools.partial of a coroutine function on Python 3.8 and 3.9
+            async def http_endpoint(request: Request) -> Response:
+                return await self.proxy(request, path=request.path_params.get("path"), source_path=source)
+
+            async def websocket_endpoint(websocket: WebSocket) -> None:
+                await self.proxy_websocket(websocket, source_path=source)
+
+            for path in (source, source.rstrip("/") + "/{path:path}"):
+                self.app.add_api_route(path, http_endpoint, methods=self.ALL_REST_METHODS)
+                self.app.add_api_websocket_route(path, websocket_endpoint)
         return self.routes[source]
 
     def remove_route(self, source: str) -> None:
@@ -463,6 +606,7 @@ class FastAPIProxy:
         if self._default_target:
             self._default_session = self._create_session()
             self._create_default_route()
+            self._create_default_websocket_route()
         # Added last, which makes it the outermost middleware: it has to wrap the default route middleware as well
         self.app.add_middleware(_RequestExitStackMiddleware, proxy=self)
 

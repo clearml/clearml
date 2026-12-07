@@ -10,6 +10,9 @@ class HttpRouter:
     An HttpRouter manages HTTP routing for an application: it creates, deploys, and manages local and
     external endpoints, and configures a local proxy for traffic routing.
 
+    The local proxy routes WebSocket connections the same way it routes HTTP requests. This requires
+    the ``websockets`` package, which is installed with ``pip install clearml[router]``.
+
     Example usage:
 
     .. code-block:: py
@@ -65,7 +68,8 @@ class HttpRouter:
 
         :param incoming_port: The incoming port of the proxy.
         :param default_target: If ``None``, no default target is set. Otherwise, route all traffic
-            that doesn't match a local route created via ``create_local_route()`` to this target.
+            (HTTP requests and WebSocket connections) that doesn't match a local route created via
+            ``create_local_route()`` to this target.
         :param log_level: Python log level for the proxy, one of:
             'critical', 'error', 'warning', 'info', 'debug', 'trace'.
         :param access_log: If ``True``, enable the access log. If ``False``, disable it.
@@ -128,10 +132,19 @@ class HttpRouter:
         To customize proxy parameters, use the ``HttpRouter.set_local_proxy_parameters()`` method.
         By default, the proxy binds to port 9000 for incoming requests.
 
+        WebSocket connections to the source are routed to the target as well: the proxy opens a connection
+        to the target for each client and relays the messages in both directions, until one side closes
+        the connection. The target answers the opening handshake: the subprotocol it selects, or the HTTP
+        response it rejects the connection with, is returned to the client. ``request_callback``,
+        ``response_callback`` and ``error_callback`` are called for HTTP requests only, not for WebSocket
+        connections. If endpoint telemetry is enabled, opening a WebSocket connection counts as one request.
+
         :param source: The source path for routing the traffic. For example, ``/`` will intercept
             all the traffic sent to the proxy, while ``/example`` will only intercept the calls
             that have ``/example`` as the path prefix.
-        :param target: The target URL where the intercepted traffic is routed.
+        :param target: The target URL where the intercepted traffic is routed. WebSocket connections
+            are opened to the same address, with the ``ws`` scheme for an ``http`` URL and ``wss`` for
+            an ``https`` one.
         :param request_callback: A function used to process each request before it is forwarded to the target.
             The callback must have the following parameters:
 

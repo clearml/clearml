@@ -93,6 +93,16 @@ class Route:
             self._endpoint_telemetry.on_response()
         return new_response
 
+    def on_websocket_request(self) -> None:
+        # The request, response and error callbacks process HTTP requests and are not called for WebSocket
+        # connections: the opening handshake of a connection is only counted as a request by the telemetry
+        if self._endpoint_telemetry:
+            self._endpoint_telemetry.on_request()
+
+    def on_websocket_response(self) -> None:
+        if self._endpoint_telemetry:
+            self._endpoint_telemetry.on_response()
+
     async def on_error(self, request: Any, error: Any) -> None:
         on_error_result = None
         if self.error_callback:
