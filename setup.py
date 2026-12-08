@@ -89,7 +89,8 @@ setup(
         'router': [
             'fastapi>=0.115.2',
             'uvicorn>=0.31.1',
-            'httpx>=0.27.2'
+            'httpx>=0.27.2',
+            'websockets>=10.4'
         ]
     },
     package_data={

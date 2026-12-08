@@ -79,6 +79,7 @@ class HyperDatasetManagementBackend(IdObjectBase):
         dataset_id: str,
         comment: Optional[str] = None,
         parent_id: Optional[str] = None,
+        tags: Optional[List[str]] = None,
         **kwargs,
     ):
         """
@@ -88,6 +89,8 @@ class HyperDatasetManagementBackend(IdObjectBase):
         :param dataset_id: Identifier of the parent dataset collection
         :param comment: Optional description attached to the dataset version
         :param parent_id: Optional list of parent version IDs to record lineage
+        :param tags: Optional version tags. Applied only when a new version is created,
+            the tags of an existing version with the same name are not changed
         :param parent_ids: (Deprecated) Optional list of parent dataset version IDs to link.
             Only one parent ID by hyperdataset is supported. Use `parent_id` instead.
 
@@ -103,6 +106,7 @@ class HyperDatasetManagementBackend(IdObjectBase):
                 parent_id=parent_id,
                 parent_ids=kwargs.get("parent_ids", None),
             ),
+            **({"tags": list(tags)} if tags else {}),
         )
         session = cls._get_default_session()
         try:
@@ -240,6 +244,8 @@ class HyperDatasetManagementBackend(IdObjectBase):
         publish_name: Optional[str] = None,
         publish_comment: Optional[str] = None,
         child_comment: Optional[str] = None,
+        publish_tags: Optional[List[str]] = None,
+        child_tags: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
         Publish and create a child version of a hyperdataset.
@@ -252,9 +258,19 @@ class HyperDatasetManagementBackend(IdObjectBase):
             published version keeps the backend default
         :param publish_comment: Optional comment for the published version
         :param child_comment: Optional comment for the new child version
+        :param publish_tags: Optional tags replacing the tags of the published version.
+            When ``None`` the published version keeps its tags. Not copied to the child version
+        :param child_tags: Optional tags for the new child version. When ``None`` the child inherits
+            the tags of the published version as they were before publishing. An empty list means no tags
 
         :return: Identifier of the newly created draft child version, or None
         """
+        # None means "not sent" (server default), an empty list is sent as is
+        tag_args = {}
+        if publish_tags is not None:
+            tag_args["publish_tags"] = list(publish_tags)
+        if child_tags is not None:
+            tag_args["child_tags"] = list(child_tags)
         response = cls._send(
             session=cls._get_default_session(),
             req=datasets.PublishAndCreateChildVersionRequest(
@@ -264,6 +280,7 @@ class HyperDatasetManagementBackend(IdObjectBase):
                 child_comment=child_comment,
                 publish_name=publish_name,
                 publish_comment=publish_comment,
+                **tag_args,
             ),
         )
 
@@ -335,6 +352,87 @@ class HyperDatasetManagementBackend(IdObjectBase):
         res = cls._send(cls._get_default_session(), req, raise_on_errors=False)
         versions = getattr(getattr(res, "response", None), "versions", None) or []
         return getattr(versions[0], "id", None) if versions else None
+
+    @classmethod
+    def get_version_by_tags(
+        cls,
+        dataset_id: str,
+        version_tags: List[str],
+        version_name: Optional[str] = None,
+        only_published: bool = True,
+    ) -> Optional[str]:
+        """
+        Return the ID of the newest version matching the tags filter.
+
+        The filter is applied by the server, which also orders the results newest first: published
+        versions by publish time (so the result is the most recently published one), and when drafts
+        are included, by creation time.
+
+        :param dataset_id: Dataset collection identifier
+        :param version_tags: Tags filter. A ``-`` prefix excludes a tag, ``__$all`` / ``__$not`` are operators
+        :param version_name: Optional version name the version must also have
+        :param only_published: Whether to consider published versions only
+
+        :return: The matching version ID, or None when no version matches or the lookup fails
+        """
+        # drafts have no publish time, so they can only be ordered by creation time
+        order_by = ["-published", "-created"] if only_published else ["-created"]
+        page_size = cls.GET_VERSIONS_REQUEST_PAGE_SIZE if version_name else 1
+        page = 0
+        while True:
+            res = cls._send(
+                cls._get_default_session(),
+                datasets.GetVersionsRequest(
+                    dataset=dataset_id,
+                    tags=list(version_tags),
+                    only_published=only_published,
+                    order_by=order_by,
+                    only_fields=["id", "name"],
+                    page=page,
+                    page_size=page_size,
+                ),
+                raise_on_errors=False,
+            )
+            if not res or not res.ok():
+                return None
+            versions = getattr(getattr(res, "response", None), "versions", None) or []
+            for v in versions:
+                if not version_name or getattr(v, "name", None) == version_name:
+                    return getattr(v, "id", None)
+            if not version_name or len(versions) < page_size:
+                return None
+            page += 1
+
+    @classmethod
+    def get_version_tags(cls, dataset_id: str, version_id: str) -> List[str]:
+        """
+        Return the tags of a dataset version.
+
+        :param dataset_id: Dataset collection identifier
+        :param version_id: Version identifier
+
+        :return: The list of version tags
+        :raises ValueError: When the version cannot be fetched (not found, or the request failed).
+            Callers rewrite the tags from this list, so a failed read must not look like "no tags"
+        """
+        version = cls.get_version_by_id(dataset_id=dataset_id, version_id=version_id, only_fields=["id", "tags"])
+        if version is None:
+            raise ValueError(f"Version not found: {version_id} (dataset={dataset_id})")
+        return list(getattr(version, "tags", None) or [])
+
+    @classmethod
+    def update_version_tags(cls, version_id: str, tags: List[str]) -> None:
+        """
+        Overwrite the tags of a dataset version. Allowed for draft and published versions.
+        Errors (for example a tag starting with ``__$``) are raised.
+
+        :param version_id: Version identifier
+        :param tags: The new tags of the version
+        """
+        cls._send(
+            session=cls._get_default_session(),
+            req=datasets.UpdateVersionRequest(version=version_id, tags=list(tags)),
+        )
 
     @classmethod
     def get_dataset_by_id(

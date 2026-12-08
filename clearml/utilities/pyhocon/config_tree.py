@@ -579,7 +579,7 @@ class ConfigValues(object):
 
 
 class ConfigSubstitution(object):
-    def __init__(self, variable, optional, ws, instring, loc):
+    def __init__(self, variable, optional, ws, instring, loc, use_env=False):
         self.variable = variable
         self.optional = optional
         self.ws = ws
@@ -587,6 +587,10 @@ class ConfigSubstitution(object):
         self.parent = None
         self.instring = instring
         self.loc = loc
+        # if true, fall back to an environment variable when the variable is not defined in the configuration.
+        # Only set for a substitution written in trusted content (see ConfigParser._parse). It is kept here, not
+        # on the configuration being resolved, since trusted and untrusted content can be merged into one tree
+        self.use_env = use_env
 
     def __repr__(self):  # pragma: no cover
         return '[ConfigSubstitution: ' + self.variable + ']'

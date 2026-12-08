@@ -27,6 +27,8 @@ class HyperDatasetManagement:
         *,
         dataset_id: Optional[str] = None,
         version_id: Optional[str] = None,
+        version_tags: Optional[Sequence[str]] = None,
+        include_drafts: bool = False,
     ) -> HD:
         """
         Return a ``HyperDataset`` handle bound to an existing dataset/version.
@@ -35,7 +37,16 @@ class HyperDatasetManagement:
         :param version_name: Version name. Mutually exclusive with ``version_id``.
         :param project_name: ClearML project filter used when resolving by ``dataset_name``.
         :param dataset_id: Dataset identifier. Mutually exclusive with ``dataset_name``.
-        :param version_id: Version identifier. Mutually exclusive with ``version_name``.
+        :param version_id: Version identifier. Mutually exclusive with ``version_name`` and ``version_tags``.
+        :param version_tags: Select the version by its tags, for example ``["production"]``.
+            The filter is applied by the server and uses the same syntax as dataset tag filters:
+            a ``"-"`` prefix excludes a tag, and ``"__$all"`` / ``"__$not"`` work as usual.
+            When several versions match, the newest one is returned: the most recently published one,
+            or with ``include_drafts``, the most recently created one. Can be combined with ``version_name``.
+        :param include_drafts: When selecting by ``version_tags``, also consider draft versions.
+            By default (``False``) only published versions are considered. Note that the draft that
+            continues after a snapshot keeps the creation time of the original draft, so it is
+            considered older than the versions published from it.
 
         :return: A ``HyperDataset`` instance pointing at the requested dataset/version.
         """
@@ -44,6 +55,8 @@ class HyperDatasetManagement:
             raise ValueError("Provide either dataset_name or dataset_id, not both")
         if version_name and version_id:
             raise ValueError("Provide either version_name or version_id, not both")
+        if version_tags and version_id:
+            raise ValueError("Provide either version_tags or version_id, not both")
 
         if not dataset_name and not dataset_id:
             raise ValueError("dataset_name or dataset_id must be provided")
@@ -67,6 +80,19 @@ class HyperDatasetManagement:
             if not HyperDatasetManagementBackend.version_exists(dataset_id=dataset_id, version_id=version_id):
                 raise ValueError(f"Version not found: {version_id}")
             resolved_version_id = version_id
+        elif version_tags:
+            resolved_version_id = HyperDatasetManagementBackend.get_version_by_tags(
+                dataset_id=dataset_id,
+                version_tags=cls._version_tags_filter(version_tags),
+                version_name=version_name,
+                only_published=not include_drafts,
+            )
+            if not resolved_version_id:
+                raise ValueError(
+                    f"No version found with version_tags={list(cls._version_tags_filter(version_tags))}"
+                    + (f" and name {version_name}" if version_name else "")
+                    + f" (dataset={dataset_name or dataset_id})"
+                )
         else:
             resolved_version_id = HyperDatasetManagementBackend.get_version(
                 dataset_id=dataset_id, version_name=version_name
@@ -95,6 +121,8 @@ class HyperDatasetManagement:
         *,
         dataset_id: Optional[str] = None,
         version_id: Optional[str] = None,
+        version_tags: Optional[Sequence[str]] = None,
+        include_drafts: bool = False,
     ) -> bool:
         """
         Check whether a dataset (and optionally a specific version) exists.
@@ -103,7 +131,12 @@ class HyperDatasetManagement:
         :param version_name: Dataset version name. Mutually exclusive with ``version_id``.
         :param project_name: Project filter used when resolving by ``dataset_name``.
         :param dataset_id: Dataset identifier to query. Mutually exclusive with ``dataset_name``.
-        :param version_id: Version identifier to query. Mutually exclusive with ``version_name``.
+        :param version_id: Version identifier to query. Mutually exclusive with ``version_name``
+            and ``version_tags``.
+        :param version_tags: Check for a version matching these tags (see :meth:`get`).
+            Can be combined with ``version_name``.
+        :param include_drafts: When checking by ``version_tags``, also consider draft versions.
+            By default (``False``) only published versions are considered.
 
         :return: ``True`` if the dataset (and requested version) can be found.
         """
@@ -111,6 +144,8 @@ class HyperDatasetManagement:
             raise ValueError("Provide either dataset_name or dataset_id, not both")
         if version_name and version_id:
             raise ValueError("Provide either version_name or version_id, not both")
+        if version_tags and version_id:
+            raise ValueError("Provide either version_tags or version_id, not both")
 
         if not dataset_name and not dataset_id:
             raise ValueError("dataset_name or dataset_id must be provided")
@@ -130,6 +165,16 @@ class HyperDatasetManagement:
         if not dataset_id:
             return False
 
+        if version_tags:
+            return bool(
+                HyperDatasetManagementBackend.get_version_by_tags(
+                    dataset_id=dataset_id,
+                    version_tags=cls._version_tags_filter(version_tags),
+                    version_name=version_name,
+                    only_published=not include_drafts,
+                )
+            )
+
         if version_id in (None, "*") and version_name is None:
             return True
 
@@ -138,6 +183,11 @@ class HyperDatasetManagement:
 
         version = HyperDatasetManagementBackend.get_version(dataset_id=dataset_id, version_name=version_name)
         return bool(version)
+
+    @staticmethod
+    def _version_tags_filter(version_tags: Sequence[str]) -> List[str]:
+        """A single tag may be passed as a string (unlike the tag setters, it is not split on spaces)"""
+        return [version_tags] if isinstance(version_tags, str) else list(version_tags)
 
     @classmethod
     def _resolve_dataset_and_version(

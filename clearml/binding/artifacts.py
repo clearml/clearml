@@ -314,6 +314,13 @@ class Artifact:
             )
 
         if self._object is self._not_set:
+            missing_package = {"pandas": pd, "numpy": np}.get(self.type, True)
+            if missing_package is None:
+                LoggerRoot.get_base_logger().warning(
+                    f"Artifact '{self.name}' is of type '{self.type}', but {self.type} is not installed in this "
+                    f"environment - returning a local file path instead of the object. "
+                    f"Install {self.type} (e.g. add it to this step's `packages`) to get the deserialized object."
+                )
             local_file = Path(local_file)
             self._object = local_file
 

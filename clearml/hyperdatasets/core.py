@@ -39,6 +39,7 @@ class HyperDataset(HyperDatasetManagement):
         # parent_ids: Optional[List[str]] = None,
         field_mappings: Optional[Dict[str, Any]] = None,
         raise_if_exists: bool = False,
+        version_tags: Optional[TagsInputValue] = None,
         **kwargs,
     ):
         """
@@ -69,6 +70,8 @@ class HyperDataset(HyperDatasetManagement):
             When supplied, ClearML Server >= 3.25 is required and vector dimensions are
             validated on every frame ingest or update.
         :param raise_if_exists: Reserved flag for compatibility (currently unused).
+        :param version_tags: Tags to set on the new version (see :attr:`version_tags`). Applied only when
+            the version is created: if a version with this name already exists, its tags are not changed.
         """
         Session.verify_feature_set("advanced")
         self._project_name = project_name
@@ -97,8 +100,10 @@ class HyperDataset(HyperDatasetManagement):
             name=version_name,
             dataset_id=self._dataset_id,
             parent_id=self._parent_id,
+            tags=self._normalize_tags(version_tags) if version_tags else None,
         )
         self._tags = None  # Create uninitialized _tags cache
+        self._version_tags = None  # Create uninitialized _version_tags cache
 
     def add_data_entries(
         self,
@@ -884,30 +889,124 @@ class HyperDataset(HyperDatasetManagement):
         Converts a user-provided sequence of tags into a backend-admissible list of tags.
 
         Accepted input formats: space-separated list of tags, any Sequence[str] type.
-        Output type: List[str]
+        Output type: List[str]. Empty tags are dropped, so ``""`` gives an empty list.
 
         :param tags: The list of tags that will be normalized.
 
         :return: A list of strings, each representing a tag.
         """
-        return (
-            tags.split(" ")
-            if isinstance(tags, str)
-            else list(tags)
-        )
+        if isinstance(tags, str):
+            return tags.split()
+        return [tag for tag in tags if tag]
 
-    def create_snapshot(self) -> "HyperDataset":
+    @property
+    def version_tags(self) -> List[str]:
+        """
+        The tags of this dataset version (not to be confused with :attr:`tags`, the dataset's tags).
+
+        Setting this property replaces all the tags of the version. Version tags can be set on draft and
+        published versions, and can be used to select a version, see :meth:`HyperDatasetManagement.get`.
+
+        A common pattern is a "pointer" tag such as ``production`` that is moved from one published version
+        to another. Put such tags on published versions (or pass them as ``publish_tags`` to
+        :meth:`create_snapshot`): the tags of a draft are copied to the new draft at every snapshot.
+
+        :return: The list of tags attached to this dataset version.
+        """
+        return self.get_version_tags()
+
+    @version_tags.setter
+    def version_tags(self, tags: Optional[TagsInputValue]) -> None:
+        self.set_version_tags(tags=(tags or []))
+
+    def get_version_tags(self, reload: bool = False) -> List[str]:
+        """
+        Return the tags attached to this dataset version.
+
+        :param reload: If ``True``, fetch the tags from the backend and update the local runtime cache
+            (default ``False``).
+
+        :return: The list of tags attached to this dataset version.
+        """
+        # handles returned by HyperDatasetManagement.get() are not created by __init__, so the cache may not exist
+        if reload or getattr(self, "_version_tags", None) is None:
+            # raises if the tags cannot be read, so add/remove never rewrite the tags from an empty list
+            self._version_tags = HyperDatasetManagementBackend.get_version_tags(
+                dataset_id=self.dataset_id, version_id=self.version_id
+            )
+        return list(self._version_tags)
+
+    def set_version_tags(self, tags: TagsInputValue) -> None:
+        """
+        Override the existing tags of this dataset version with the provided tags.
+
+        :param tags: Tags to set on the version. Accepts a single space-separated string, or a sequence
+            of tag strings.
+        """
+        self._write_version_tags(self._normalize_tags(tags=tags))
+
+    def add_version_tags(self, tags: TagsInputValue) -> None:
+        """
+        Add the provided tags to this dataset version. Existing tags are kept.
+
+        :param tags: Tags to add to the version. Accepts a single space-separated string, or a sequence
+            of tag strings.
+        """
+        tags_to_add = self._normalize_tags(tags=tags)
+        if not tags_to_add:
+            return
+        # read the current tags from the backend, they may have been changed by someone else
+        current = self.get_version_tags(reload=True)
+        self._write_version_tags(current + [t for t in tags_to_add if t not in current])
+
+    def remove_version_tags(self, tags: TagsInputValue) -> None:
+        """
+        Remove the provided tags from this dataset version.
+
+        :param tags: Tags to remove from the version. Accepts a single space-separated string, or a sequence
+            of tag strings.
+        """
+        tags_to_remove = self._normalize_tags(tags=tags)
+        if not tags_to_remove:
+            return
+        # read the current tags from the backend, they may have been changed by someone else
+        current = self.get_version_tags(reload=True)
+        self._write_version_tags([t for t in current if t not in tags_to_remove])
+
+    def _write_version_tags(self, tags: List[str]) -> None:
+        HyperDatasetManagementBackend.update_version_tags(version_id=self.version_id, tags=tags)
+        # the backend stores the tags sorted and without duplicates
+        self._version_tags = sorted(set(tags))
+
+    def create_snapshot(
+        self,
+        publish_tags: Optional[TagsInputValue] = None,
+        child_tags: Optional[TagsInputValue] = None,
+    ) -> "HyperDataset":
         """
         Publish the current version of this ``HyperDataset`` as an immutable snapshot, then continue
         working on a new child version. This instance is updated in place to point to the new child
         version.
+
+        Version tags and snapshots: by default the new child version gets the tags of the version being
+        published, while ``publish_tags`` stay on the published version only. So put "pointer" tags such as
+        ``production`` on published versions, by passing them as ``publish_tags`` or by setting
+        :attr:`version_tags` on the returned snapshot.
+
+        :param publish_tags: Tags for the published version. If provided, they replace its tags
+            (if ``None``, it keeps the tags it had as a draft). They are not copied to the new child version.
+        :param child_tags: Tags for the new child version. If ``None`` (default), the child gets the tags
+            of the version being published. Pass an empty list to start the child with no tags.
 
         :return: A new ``HyperDataset`` instance bound to the published snapshot version.
         """
         new_version_id = HyperDatasetManagementBackend.publish_and_create_child_version(
             dataset_id=self.dataset_id,
             version_id=self.version_id,
+            publish_tags=None if publish_tags is None else self._normalize_tags(publish_tags),
+            child_tags=None if child_tags is None else self._normalize_tags(child_tags),
         )
+        self._version_tags = None  # this instance now points to the new child version
 
         # Update the swapped versions' IDs
         # This hyperdataset's version ID has been swapped with the new snapshot's ID in the backend,

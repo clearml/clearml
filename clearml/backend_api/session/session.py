@@ -13,6 +13,7 @@ from urllib.parse import urlparse, urlunparse
 
 import jwt
 import requests
+from pyparsing import ParseBaseException
 from requests.auth import HTTPBasicAuth
 from requests.exceptions import (
     ChunkedEncodingError,
@@ -49,6 +50,7 @@ from ...backend_config.defs import get_config_file
 from ...debugging import get_logger
 from ...debugging.log import resolve_logging_level
 from ...utilities.pyhocon import ConfigTree, ConfigFactory
+from ...utilities.pyhocon.exceptions import ConfigException
 from ...version import __version__
 from ...backend_config.utils import apply_files, apply_environment
 
@@ -368,9 +370,23 @@ class Session(TokenManager):
                     if isinstance(r, (ConfigTree, dict)):
                         return r
             except Exception as e:
-                (self._logger or get_logger()).warning(
-                    f"Failed parsing vault {vault.get('description', '<unknown>')}: {e}"
+                if isinstance(e, ParseBaseException):
+                    # the parser error is a dump of the grammar quoting the text it failed at: only report where
+                    reason = f"syntax error (line: {e.lineno}, col: {e.column})"
+                elif isinstance(e, ConfigException):
+                    reason = (
+                        f"{e}. A vault is stored on the server, so `include` statements and environment variables "
+                        "(${ENV_VAR}) are not supported in it: write the value in the vault itself, "
+                        "or move the setting to the local configuration file"
+                    )
+                else:
+                    reason = str(e)
+                message = (
+                    f"Vault {vault.get('description', '<unknown>')} was skipped, "
+                    f"none of its settings are applied: {reason}"
                 )
+                # the description and the variable names are set on the server, do not let them break the log line
+                (self._logger or get_logger()).warning("".join(c if c.isprintable() else " " for c in message))
 
         # noinspection PyBroadException
         try:

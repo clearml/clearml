@@ -10,6 +10,9 @@ class HttpRouter:
     An HttpRouter manages HTTP routing for an application: it creates, deploys, and manages local and
     external endpoints, and configures a local proxy for traffic routing.
 
+    The local proxy routes WebSocket connections the same way it routes HTTP requests. This requires
+    the ``websockets`` package, which is installed with ``pip install clearml[router]``.
+
     Example usage:
 
     .. code-block:: py
@@ -56,24 +59,54 @@ class HttpRouter:
         log_level: Optional[str] = None,
         access_log: bool = True,
         enable_streaming: bool = True,
+        max_connections: Optional[int] = None,
+        max_keepalive_connections: Optional[int] = None,
+        pool_timeout: Optional[float] = None,
     ) -> None:
         """
         Set the parameters with which the local proxy is initialized.
 
         :param incoming_port: The incoming port of the proxy.
         :param default_target: If ``None``, no default target is set. Otherwise, route all traffic
-            that doesn't match a local route created via ``create_local_route()`` to this target.
+            (HTTP requests and WebSocket connections) that doesn't match a local route created via
+            ``create_local_route()`` to this target.
         :param log_level: Python log level for the proxy, one of:
             'critical', 'error', 'warning', 'info', 'debug', 'trace'.
         :param access_log: If ``True``, enable the access log. If ``False``, disable it.
         :param enable_streaming: If ``True``, enable streaming of responses with the ``transfer-encoding``
             header set. If ``False``, no response will be streamed.
+        :param max_connections: The maximum number of requests the proxy forwards at the same time, each over
+            its own connection, to the target of each local route (and to ``default_target``). A request over
+            this limit waits for a free connection for up to ``pool_timeout`` seconds. Must be at least ``1``,
+            or ``-1`` for no limit. Every request in flight holds two file descriptors (the client's socket and
+            the target's): before raising the limit or removing it, check the open files limit of the process
+            (``ulimit -n``) as described next to ``sdk.router.max_connections`` in the configuration file.
+            If ``None`` (default), use the ``CLEARML_ROUTER_MAX_CONNECTIONS`` environment variable if set,
+            otherwise ``sdk.router.max_connections`` from the configuration file (200 by default).
+        :param max_keepalive_connections: The maximum number of idle connections the proxy keeps open to
+            a target for reuse. ``0`` means no idle connection is kept (connections are never reused),
+            ``-1`` means no limit. Large values slow the proxy down when a burst of requests arrives.
+            If ``None`` (default), use the ``CLEARML_ROUTER_MAX_KEEPALIVE_CONNECTIONS`` environment variable
+            if set, otherwise ``sdk.router.max_keepalive_connections`` from the configuration file
+            (20 by default).
+        :param pool_timeout: The number of seconds a request waits for a free connection when
+            ``max_connections`` requests are already being forwarded to its target. After that the proxy answers
+            the request with ``503 Service Unavailable`` and logs a warning. ``0`` means requests never wait,
+            ``-1`` means no limit (requests wait for as long as it takes, as the proxy used to do).
+            If ``None`` (default), use the ``CLEARML_ROUTER_POOL_TIMEOUT`` environment variable if set,
+            otherwise ``sdk.router.pool_timeout`` from the configuration file (30 seconds by default).
+
+        An invalid value in any of the last three parameters, in their environment variables or in the
+        configuration file raises a ``ValueError`` when the local proxy is started.
         """
         self._proxy_params["port"] = incoming_port or HttpProxy.DEFAULT_PORT
         self._proxy_params["default_target"] = default_target
         self._proxy_params["log_level"] = log_level
         self._proxy_params["access_log"] = access_log
         self._proxy_params["enable_streaming"] = enable_streaming
+        self._proxy_params["max_connections"] = max_connections
+        self._proxy_params["max_keepalive_connections"] = max_keepalive_connections
+        self._proxy_params["pool_timeout"] = pool_timeout
 
     def start_local_proxy(self) -> None:
         """
@@ -99,10 +132,19 @@ class HttpRouter:
         To customize proxy parameters, use the ``HttpRouter.set_local_proxy_parameters()`` method.
         By default, the proxy binds to port 9000 for incoming requests.
 
+        WebSocket connections to the source are routed to the target as well: the proxy opens a connection
+        to the target for each client and relays the messages in both directions, until one side closes
+        the connection. The target answers the opening handshake: the subprotocol it selects, or the HTTP
+        response it rejects the connection with, is returned to the client. ``request_callback``,
+        ``response_callback`` and ``error_callback`` are called for HTTP requests only, not for WebSocket
+        connections. If endpoint telemetry is enabled, opening a WebSocket connection counts as one request.
+
         :param source: The source path for routing the traffic. For example, ``/`` will intercept
             all the traffic sent to the proxy, while ``/example`` will only intercept the calls
             that have ``/example`` as the path prefix.
-        :param target: The target URL where the intercepted traffic is routed.
+        :param target: The target URL where the intercepted traffic is routed. WebSocket connections
+            are opened to the same address, with the ``ws`` scheme for an ``http`` URL and ``wss`` for
+            an ``https`` one.
         :param request_callback: A function used to process each request before it is forwarded to the target.
             The callback must have the following parameters:
 

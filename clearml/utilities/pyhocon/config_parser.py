@@ -78,6 +78,10 @@ class ConfigFactory(object):
     def parse_file(cls, filename, encoding='utf-8', required=True, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION):
         """Parse file
 
+        A local file is trusted (e.g. clearml.conf): `include` statements are resolved and substitutions fall back to
+        environment variables. Never use it for a file holding content that did not originate on this machine
+        (e.g. text stored on the server), parse such content with `parse_string`.
+
         :param filename: filename
         :type filename: basestring
         :param encoding: file encoding
@@ -97,7 +101,7 @@ class ConfigFactory(object):
         try:
             with codecs.open(filename, 'r', encoding=encoding) as fd:
                 content = fd.read()
-                return cls.parse_string(content, os.path.dirname(filename), resolve, unresolved_value)
+                return ConfigParser._parse(content, os.path.dirname(filename), resolve, unresolved_value, trusted=True)
         except IOError as e:
             if required:
                 raise e
@@ -107,6 +111,11 @@ class ConfigFactory(object):
     @classmethod
     def parse_URL(cls, url, timeout=None, resolve=True, required=False, unresolved_value=DEFAULT_SUBSTITUTION):
         """Parse URL
+
+        Content fetched over the network is treated as data, also when the URL is included by a trusted file:
+        an `include` statement raises a ConfigException (no file or URL is accessed) and its substitutions only use
+        values defined in the configuration, never environment variables.
+        A `file://` URL is a local file, it is trusted the same as in `parse_file`.
 
         :param url: url to parse
         :type url: basestring
@@ -121,11 +130,13 @@ class ConfigFactory(object):
         :type return: Config or list
         """
         socket_timeout = socket._GLOBAL_DEFAULT_TIMEOUT if timeout is None else timeout
+        # urlopen only reads a `file://` url from the local machine, anything else crossed the network
+        trusted = url.startswith('file://')
 
         try:
             with contextlib.closing(urlopen(url, timeout=socket_timeout)) as fd:
                 content = fd.read() if use_urllib2 else fd.read().decode('utf-8')
-                return cls.parse_string(content, os.path.dirname(url), resolve, unresolved_value)
+                return ConfigParser._parse(content, os.path.dirname(url), resolve, unresolved_value, trusted=trusted)
         except (HTTPError, URLError) as e:
             logger.warn('Cannot include url %s. Resource is inaccessible.', url)
             if required:
@@ -135,7 +146,10 @@ class ConfigFactory(object):
 
     @classmethod
     def parse_string(cls, content, basedir=None, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION):
-        """Parse URL
+        """Parse string
+
+        The content is treated as data: an `include` statement raises a ConfigException (no file or URL is accessed)
+        and substitutions only use values defined in the content itself, never environment variables.
 
         :param content: content to parse
         :type content: basestring
@@ -232,6 +246,9 @@ class ConfigParser(object):
     def parse(cls, content, basedir=None, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION):
         """parse a HOCON content
 
+        The content is treated as data: an `include` statement raises a ConfigException (no file or URL is accessed)
+        and substitutions only use values defined in the content itself, never environment variables.
+
         :param content: HOCON content to parse
         :type content: basestring
         :param resolve: if true, resolve substitutions
@@ -241,6 +258,19 @@ class ConfigParser(object):
             If it is set to to pyhocon.STR_SUBSTITUTION then it will replace the value by
             its substitution expression (e.g., ${x})
         :type unresolved_value: boolean
+        :return: a ConfigTree or a list
+        """
+        return cls._parse(content, basedir, resolve, unresolved_value, trusted=False)
+
+    @classmethod
+    def _parse(cls, content, basedir=None, resolve=True, unresolved_value=DEFAULT_SUBSTITUTION, trusted=False):
+        """parse a HOCON content
+
+        :param trusted: True only for content that originated on this machine (a local configuration file, see
+            `ConfigFactory.parse_file`): resolve `include` statements and let the substitutions of this content
+            fall back to environment variables. Otherwise `include` raises and environment variables are never used.
+            Trust is not inherited over the network: content a trusted file includes from a URL is not trusted.
+        :type trusted: boolean
         :return: a ConfigTree or a list
         """
 
@@ -297,7 +327,7 @@ class ConfigParser(object):
             variable = match.group('variable')
             ws = match.group('ws')
             optional = match.group('optional') == '?'
-            substitution = ConfigSubstitution(variable, optional, ws, instring, loc)
+            substitution = ConfigSubstitution(variable, optional, ws, instring, loc, use_env=trusted)
             return substitution
 
         # ${path} or ${?path} for optional substitution
@@ -311,6 +341,13 @@ class ConfigParser(object):
             return ConfigQuotedString(value, ws, instring, loc)
 
         def include_config(instring, loc, token):
+            if not trusted:
+                # never read local files or issue requests on behalf of content that is not trusted.
+                # Raised before looking at the target, so the error does not reveal whether the target exists
+                raise ConfigException(
+                    "'include' is not allowed in this configuration (line: {line}, col: {col})".format(
+                        line=lineno(loc, instring), col=col(loc, instring)))
+
             url = None
             file = None
             required = False
@@ -336,12 +373,18 @@ class ConfigParser(object):
 
             if url is not None:
                 logger.debug('Loading config from url %s', url)
-                obj = ConfigFactory.parse_URL(
-                    url,
-                    resolve=False,
-                    required=required,
-                    unresolved_value=NO_SUBSTITUTION
-                )
+                try:
+                    obj = ConfigFactory.parse_URL(
+                        url,
+                        resolve=False,
+                        required=required,
+                        unresolved_value=NO_SUBSTITUTION
+                    )
+                except ConfigException as ex:
+                    # point at the `include` statement as well, the position in `ex` is inside the fetched content
+                    raise ConfigException(
+                        "Failed loading the configuration included from a url (line: {line}, col: {col}): {ex}".format(
+                            line=lineno(loc, instring), col=col(loc, instring), ex=ex))
             elif file is not None:
                 path = file if basedir is None else os.path.join(basedir, file)
                 logger.debug('Loading config from file %s', path)
@@ -419,9 +462,10 @@ class ConfigParser(object):
                                           dict_expr | list_expr | value_expr | (Literal('\\') - eol).suppress())
             # for a dictionary : or = is optional
             # last zeroOrMore is because we can have t = {a:4} {b: 6} {c: 7} which is dictionary concatenation
-            inside_dict_expr = ConfigTreeParser(ZeroOrMore(comment_eol | include_expr | assign_expr | eol_comma))
+            inside_dict_expr = ConfigTreeParser(
+                ZeroOrMore(comment_eol | include_expr | assign_expr | eol_comma), use_env=trusted)
             inside_root_dict_expr = ConfigTreeParser(ZeroOrMore(
-                comment_eol | include_expr | assign_expr | eol_comma), root=True)
+                comment_eol | include_expr | assign_expr | eol_comma), root=True, use_env=trusted)
             dict_expr << Suppress('{') - inside_dict_expr - Suppress('}')
             root_dict_expr << Suppress('{') - inside_root_dict_expr - Suppress('}')
             list_entry = ConcatenatedValueParser(multi_value_expr)
@@ -460,18 +504,21 @@ class ConfigParser(object):
         try:
             return True, config.get(variable)
         except ConfigMissingException:
-            # default to environment variable
-            value = os.environ.get(variable)
+            # default to environment variable (substitution of trusted content only, otherwise same as a
+            # missing variable)
+            value = os.environ.get(variable) if substitution.use_env else None
 
             if value is None:
                 if substitution.optional:
                     return False, None
                 else:
                     raise ConfigSubstitutionException(
-                        "Cannot resolve variable ${{{variable}}} (line: {line}, col: {col})".format(
+                        "Cannot resolve variable ${{{variable}}} (line: {line}, col: {col}){hint}".format(
                             variable=variable,
                             line=lineno(substitution.loc, substitution.instring),
-                            col=col(substitution.loc, substitution.instring)))
+                            col=col(substitution.loc, substitution.instring),
+                            hint="" if substitution.use_env else
+                            ", environment variables are only used in local configuration files"))
             elif isinstance(value, ConfigList) or isinstance(value, ConfigTree):
                 raise ConfigSubstitutionException(
                     "Cannot substitute variable ${{{variable}}} because it does not point to a "
@@ -515,7 +562,7 @@ class ConfigParser(object):
                         if prop_path[0] == key and substitution.optional:
                             cls._do_substitute(substitution, None)
                         if prop_path[0] == key:
-                            value = os.environ.get(key)
+                            value = os.environ.get(key) if substitution.use_env else None
                             if value is not None:
                                 cls._do_substitute(substitution, value)
                                 continue
@@ -703,9 +750,11 @@ class ConfigTreeParser(TokenConverter):
     Parse a config tree from tokens
     """
 
-    def __init__(self, expr=None, root=False):
+    def __init__(self, expr=None, root=False, use_env=False):
         super(ConfigTreeParser, self).__init__(expr)
         self.root = root
+        # passed to the substitution added by `key += value` (see ConfigSubstitution)
+        self.use_env = use_env
         self.saveAsList = True
 
     def postParse(self, instring, loc, token_list):
@@ -737,10 +786,13 @@ class ConfigTreeParser(TokenConverter):
                 else:
                     value = values[0]
                     if isinstance(value, list) and operator == "+=":
-                        value = ConfigValues([ConfigSubstitution(key, True, '', False, loc), value], False, loc)
+                        value = ConfigValues(
+                            [ConfigSubstitution(key, True, '', False, loc, use_env=self.use_env), value], False, loc)
                         config_tree.put(key, value, False)
                     elif isinstance(value, unicode) and operator == "+=":
-                        value = ConfigValues([ConfigSubstitution(key, True, '', True, loc), ' ' + value], True, loc)
+                        value = ConfigValues(
+                            [ConfigSubstitution(key, True, '', True, loc, use_env=self.use_env), ' ' + value],
+                            True, loc)
                         config_tree.put(key, value, False)
                     elif isinstance(value, list):
                         config_tree.put(key, value, False)

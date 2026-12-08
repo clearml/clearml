@@ -316,6 +316,7 @@ class Config:
             print("Loading config from file %s" % file_path)
 
         try:
+            # local configuration files are trusted: they may include other files and reference environment variables
             return ConfigFactory.parse_file(file_path)
         except ParseSyntaxException as ex:
             msg = (
