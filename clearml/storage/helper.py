@@ -4142,7 +4142,9 @@ class StorageHelper(_StorageHelper):
                 # noinspection PyBroadException
                 try:
                     helper = super().get(download_path)
-                    helper.download_to_file(
+                    # helper.download_to_file() would dispatch back to this method and recurse forever
+                    _StorageHelper.download_to_file(
+                        helper,
                         download_path,
                         local_path,
                         overwrite_existing=overwrite_existing,
