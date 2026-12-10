@@ -694,6 +694,8 @@ class _Boto3Driver(_Driver):
             verify = None
         elif isinstance(verify, str) and not os.path.exists(verify) and verify.split("://")[0] in driver_schemes:
             verify = _Boto3Driver.download_cert(verify)
+        signature_version = _Boto3Driver._signature_version
+        s3_options = _Boto3Driver._s3
         config_kwargs = {
             "max_pool_connections": max(
                 int(_Boto3Driver._min_pool_connections),
@@ -701,8 +703,9 @@ class _Boto3Driver(_Driver):
             ),
             "connect_timeout": int(_Boto3Driver._connect_timeout),
             "read_timeout": int(_Boto3Driver._read_timeout),
-            "signature_version": _Boto3Driver._signature_version,
-            "s3": _Boto3Driver._s3,
+            # resolve the deferred config values: botocore must not receive the lazy wrappers
+            "signature_version": str(signature_version) if signature_version else None,
+            "s3": dict(s3_options) if s3_options else None,
         }
         if _botocore_supports_user_agent_extra():
             config_kwargs["user_agent_extra"] = _get_user_agent_extra()
