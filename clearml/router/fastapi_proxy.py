@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import math
+import multiprocessing
+import sys
 import threading
 import time
 from contextlib import AsyncExitStack
-from multiprocessing import Process
 from typing import Any, Optional, Callable, Awaitable, AsyncGenerator, Union
 
 import anyio
@@ -100,6 +101,7 @@ class FastAPIProxy:
         max_connections: Optional[int] = None,
         max_keepalive_connections: Optional[int] = None,
         pool_timeout: Optional[float] = None,
+        task_id: Optional[str] = None,
     ) -> None:
         self.app = None
         self.routes = {}
@@ -116,6 +118,9 @@ class FastAPIProxy:
         )
         self.pool_timeout = self._get_setting("pool_timeout", pool_timeout, ROUTER_POOL_TIMEOUT, float, 0)
         self._default_target = default_target
+        # the task the endpoint telemetry of the routes reports under, passed explicitly: the process serving
+        # the routes does not inherit the current task unless it is forked
+        self._task_id = task_id
         self._default_session = None
         self._in_subprocess = False
         # event loop of the server, known once it serves its first request
@@ -564,12 +569,6 @@ class FastAPIProxy:
             # requests in flight on the previous route are not cut off
             session=previous_route.session if previous_route else self._create_session(),
         )
-        if endpoint_telemetry is True:
-            endpoint_telemetry = {}
-        if endpoint_telemetry is not False:
-            self.routes[source].set_endpoint_telemetry_args(**endpoint_telemetry)
-        if self._in_subprocess:
-            self.routes[source].start_endpoint_telemetry()
         if should_add_route:
             # The endpoints are plain coroutine functions whose only parameter is the request or the WebSocket.
             # FastAPI takes the value of any other parameter from the query string of the request, and its older
@@ -583,6 +582,13 @@ class FastAPIProxy:
             for path in (source, source.rstrip("/") + "/{path:path}"):
                 self.app.add_api_route(path, http_endpoint, methods=self.ALL_REST_METHODS)
                 self.app.add_api_websocket_route(path, websocket_endpoint)
+        # The route serves requests from here on: setting up its telemetry may call the server or fail
+        if endpoint_telemetry is True:
+            endpoint_telemetry = {}
+        if endpoint_telemetry is not False:
+            self.routes[source].set_endpoint_telemetry_args(**{"task_id": self._task_id, **endpoint_telemetry})
+        if self._in_subprocess:
+            self.routes[source].start_endpoint_telemetry()
         return self.routes[source]
 
     def remove_route(self, source: str) -> None:
@@ -627,13 +633,24 @@ class FastAPIProxy:
     def _rpc_manager(self) -> None:
         while True:
             message = self.message_queue.get()
-            if message["method"] == "add_route":
-                self.add_route(**message["kwargs"])
-            elif message["method"] == "remove_route":
-                self.remove_route(**message["kwargs"])
+            try:
+                if message["method"] == "add_route":
+                    self.add_route(**message["kwargs"])
+                elif message["method"] == "remove_route":
+                    self.remove_route(**message["kwargs"])
+            except Exception as e:
+                # The thread must outlive a failing call: the routes added after it are served through it
+                logging.getLogger("clearml.router").warning(
+                    f"HttpRouter: {message['method']} of route {message['kwargs'].get('source')!r} failed: {e!r}"
+                )
 
     def start(self) -> None:
-        self.uvicorn_subprocess = Process(target=self._start)
+        # On Linux the server process is forked, so it has the current task, the configuration and the
+        # user's __main__ (the callbacks of the routes are passed to it by reference). Forkserver, the default
+        # start method on Linux from Python 3.14 on, gives it none of these. Other platforms use their default
+        # start method (spawn), where the endpoint telemetry fetches the task of the router by its id.
+        context = multiprocessing.get_context("fork" if sys.platform.startswith("linux") else None)
+        self.uvicorn_subprocess = context.Process(target=self._start)
         self.uvicorn_subprocess.start()
 
     def stop(self) -> None:

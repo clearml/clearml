@@ -1,5 +1,7 @@
 import inspect
+import logging
 from typing import Optional, Callable, Dict, Any
+from urllib.parse import urlsplit
 
 from .endpoint_telemetry import EndpointTelemetry
 
@@ -41,6 +43,7 @@ class Route:
         endpoint_url: Any = None,
         preprocess_artifact: Any = None,
         force_register: bool = False,
+        task_id: Any = None,
     ) -> None:
         self._endpoint_telemetry_args = dict(
             endpoint_name=endpoint_name,
@@ -60,12 +63,23 @@ class Route:
             endpoint_url=endpoint_url,
             preprocess_artifact=preprocess_artifact,
             force_register=force_register,
+            task_id=task_id,
         )
 
     def start_endpoint_telemetry(self) -> None:
         if self._endpoint_telemetry is not None or self._endpoint_telemetry_args is None:
             return
-        self._endpoint_telemetry = EndpointTelemetry(**self._endpoint_telemetry_args)
+        try:
+            self._endpoint_telemetry = EndpointTelemetry(**self._endpoint_telemetry_args)
+        except Exception as e:
+            # Telemetry only reports on the route, which keeps serving requests without it. The target is
+            # logged without its user info and query, which can hold credentials
+            parts = urlsplit(self.target_url)
+            target = parts._replace(netloc=parts.netloc.rpartition("@")[2], query="", fragment="").geturl()
+            logging.getLogger("clearml.router").warning(
+                f"HttpRouter: endpoint telemetry of the route to {target} could not be started, "
+                f"the route serves requests without it: {e!r}"
+            )
 
     def stop_endpoint_telemetry(self) -> None:
         if self._endpoint_telemetry is None:

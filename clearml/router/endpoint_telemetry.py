@@ -24,6 +24,10 @@ class EndpointTelemetry:
         "gpu_mem_free_gb_*": "gpu_memory_free",
         "gpu_utilization_*": "gpu_usage",
     }
+    # Kept per process, by task id, for the life of the process: the tasks fetched by id and the resource
+    # monitors created for tasks that have none, shared by all the endpoints reporting under the task
+    _fetched_tasks = {}
+    _resource_monitors = {}
 
     def __init__(
         self,
@@ -44,7 +48,9 @@ class EndpointTelemetry:
         endpoint_url: Optional[str] = None,
         preprocess_artifact: Optional[str] = None,
         force_register: bool = False,
+        task_id: Optional[str] = None,
     ) -> None:
+        self._task = self._get_task(task_id)
         self.report_window = 30
         self._previous_readouts = {}
         self._previous_readouts_ts = time.time()
@@ -67,7 +73,7 @@ class EndpointTelemetry:
             references.append({"type": "app_id", "value": app_id})
             if app_instance:
                 references.append({"type": "app_instance", "value": app_instance})
-        references.append({"type": "task", "value": Task.current_task().id})
+        references.append({"type": "task", "value": self._task.id})
         if model:
             references.append({"type": "model", "value": model})
         if model_url:
@@ -81,12 +87,35 @@ class EndpointTelemetry:
         self.uptime_timestamp = time.time()
         self.last_request_time = None
         # use readily available resource monitor, otherwise create one (can happen in spawned subprocesses)
-        self.resource_monitor = Task.current_task()._resource_monitor or ResourceMonitor(Task.current_task())
+        self.resource_monitor = self._task._resource_monitor or self._get_resource_monitor(self._task)
         if not container_id and not force_register:
             self.register_container()
         self._stop_container_status_report_daemon = False
         if report_statistics:
             Thread(target=self.container_status_report_daemon, daemon=True).start()
+
+    @staticmethod
+    def _get_task(task_id: Optional[str]) -> Task:
+        """
+        The task the endpoint is reported under: the current task, or the task with id `task_id`.
+        The task is fetched by its id when it is not the current task: in a process started with spawn (the
+        default start method on macOS and Windows), where the proxy serving the endpoint has no current task,
+        or when the task of the router is not the current task.
+        """
+        current_task = Task.current_task()
+        if current_task is not None and (task_id is None or current_task.id == task_id):
+            return current_task
+        if task_id is None:
+            raise ValueError("Endpoint telemetry needs a task: there is no current task and no task id was given")
+        if task_id not in EndpointTelemetry._fetched_tasks:
+            EndpointTelemetry._fetched_tasks[task_id] = Task.get_task(task_id=task_id)
+        return EndpointTelemetry._fetched_tasks[task_id]
+
+    @staticmethod
+    def _get_resource_monitor(task: Task) -> ResourceMonitor:
+        if task.id not in EndpointTelemetry._resource_monitors:
+            EndpointTelemetry._resource_monitors[task.id] = ResourceMonitor(task)
+        return EndpointTelemetry._resource_monitors[task.id]
 
     def stop(self) -> None:
         self._stop_container_status_report_daemon = True
@@ -146,8 +175,8 @@ class EndpointTelemetry:
 
     def wait_for_endpoint_url(self) -> None:
         while not self.container_info.get("endpoint_url"):
-            Task.current_task().reload()
-            endpoint = Task.current_task()._get_runtime_properties().get("endpoint")
+            self._task.reload()
+            endpoint = self._task._get_runtime_properties().get("endpoint")
             if endpoint:
                 self.container_info["endpoint_url"] = endpoint
                 self.uptime_timestamp = time.time()
