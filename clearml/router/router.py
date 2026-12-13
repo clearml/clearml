@@ -112,7 +112,8 @@ class HttpRouter:
         """
         Start the local proxy without deploying the router, i.e. requesting an external endpoint.
         """
-        self._proxy = self._proxy or HttpProxy(**self._proxy_params)
+        if self._proxy is None:
+            self._proxy = HttpProxy(task_id=self._task.id if self._task is not None else None, **self._proxy_params)
 
     def create_local_route(
         self,
@@ -240,7 +241,7 @@ class HttpRouter:
             - ``port`` - the port exposed by the application
             - ``protocol`` - the protocol used by the endpoint
         """
-        self._proxy = self._proxy or HttpProxy(**self._proxy_params)
+        self.start_local_proxy()
         return self._task.request_external_endpoint(
             port=self._proxy.port,
             protocol="http",

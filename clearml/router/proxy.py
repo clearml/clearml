@@ -19,6 +19,7 @@ class HttpProxy:
         max_connections: Optional[int] = None,
         max_keepalive_connections: Optional[int] = None,
         pool_timeout: Optional[float] = None,
+        task_id: Optional[str] = None,
     ) -> None:
         # at the moment, only a fastapi proxy is supported
         self.base_proxy = FastAPIProxy(
@@ -31,6 +32,7 @@ class HttpProxy:
             max_connections=max_connections,
             max_keepalive_connections=max_keepalive_connections,
             pool_timeout=pool_timeout,
+            task_id=task_id,
         )
         self.base_proxy.start()
         self.port = port
