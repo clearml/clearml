@@ -243,29 +243,24 @@ class GitDetector(Detector):
         super(GitDetector, self).__init__("git")
 
     def _get_commands(self) -> "GitDetector.Commands":
+        # The agent applies this patch to the original files, so bypass display-only diff drivers.
+        diff = ["git", "diff", "--no-ext-diff", "--no-textconv"]
         return self.Commands(
             url=["git", "ls-remote", "--get-url"],
             branch=["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
             commit=["git", "rev-parse", "HEAD"],
             root=["git", "rev-parse", "--show-toplevel"],
             status=["git", "status", "-s"],
-            diff=["git", "diff", "--submodule=diff", "--default-prefix", "HEAD"],
+            diff=diff + ["--submodule=diff", "--default-prefix", "HEAD"],
             modified=["git", "ls-files", "-m"],
             branch_fallback=["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            diff_fallback=["git", "diff", "HEAD"],
-            diff_remote=[
-                "git",
-                "diff",
-                "--submodule=diff",
-            ],
+            diff_fallback=diff + ["HEAD"],
+            diff_remote=diff + ["--submodule=diff"],
             commit_remote=[
                 "git",
                 "rev-parse",
             ],
-            diff_fallback_remote=[
-                "git",
-                "diff",
-            ],
+            diff_fallback_remote=diff,
         )
 
     @staticmethod
