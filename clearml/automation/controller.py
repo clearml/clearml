@@ -4152,7 +4152,7 @@ class PipelineDecorator(PipelineController):
         PipelineDecorator._singleton = self
         self._reference_callback = []
         # store launched nodes, in case we call the same function multiple times, and need renaming:
-        self._launched_step_names = set()
+        self._component_launch_threads: Dict[str, Thread] = {}
         # map eager steps task id to the new step name
         self._eager_steps_task_id: Dict[str, str] = {}
 
@@ -4833,13 +4833,13 @@ class PipelineDecorator(PipelineController):
                 _node_name = _name
 
                 # check if we are launching the same node twice
-                if _node_name in cls._singleton._launched_step_names:
+                if _node_name in cls._singleton._component_launch_threads:
                     # if we already launched a JOB on the node, this means we are calling the same function/task
                     # twice inside the pipeline, this means we need to replicate the node.
                     _node = cls._singleton._nodes[_node_name].copy()
                     # reset paramters - there might be conflicts with the copied node and they are generated anyway
                     _node.parameters = {}
-                    _node.parents = []
+                    _node.parents = list(parents or [])
                     # find a new name
                     counter = 1
                     # Use nodes in `_singleton._nodes` that have not been launched.
@@ -4847,8 +4847,8 @@ class PipelineDecorator(PipelineController):
                     # If it wasn't launched we also need to check that the new name of `_node`
                     # points to the original code section it was meant to run.
                     # Note that for the first iteration (when `_node.name == _node_name`)
-                    # we always increment the name, as the name is always in `_launched_step_names`
-                    while _node.name in cls._singleton._launched_step_names or (
+                    # we always increment the name, as the name is always in `_component_launch_threads`
+                    while _node.name in cls._singleton._component_launch_threads or (
                         _node.name in cls._singleton._nodes
                         and cls._singleton._nodes[_node.name].job_code_section
                         != cls._singleton._nodes[_node_name].job_code_section
@@ -4870,8 +4870,6 @@ class PipelineDecorator(PipelineController):
                     if _node.name not in cls._singleton._nodes:
                         cls._singleton._nodes[_node.name] = _node
 
-                # get node and park is as launched
-                cls._singleton._launched_step_names.add(_node_name)
                 _node = cls._singleton._nodes[_node_name]
                 cls._retries[_node_name] = 0
                 cls._retries_callbacks[_node_name] = (
@@ -4887,6 +4885,14 @@ class PipelineDecorator(PipelineController):
                     )
                 )
 
+                # A declared parent may still be creating its job when no lazy result was consumed.
+                # Capture earlier launches only, so later calls cannot introduce a wait cycle.
+                parent_launches = {
+                    name: cls._singleton._component_launch_threads[name]
+                    for name in _node.parents or []
+                    if name in cls._singleton._component_launch_threads
+                }
+
                 # The actual launch is a bit slow, we run it in the background
                 launch_thread = Thread(
                     target=cls._component_launch,
@@ -4896,6 +4902,7 @@ class PipelineDecorator(PipelineController):
                         kwargs_artifacts,
                         kwargs,
                         current_thread().ident,
+                        parent_launches,
                     ),
                 )
 
@@ -4966,6 +4973,7 @@ class PipelineDecorator(PipelineController):
 
                 # start the launch thread now
                 launch_thread.start()
+                cls._singleton._component_launch_threads[_node_name] = launch_thread
 
                 return return_w[0] if len(return_w) == 1 else return_w
 
@@ -5392,7 +5400,20 @@ class PipelineDecorator(PipelineController):
         kwargs_artifacts: Dict[str, Any],
         kwargs: Dict[str, Any],
         tid: int,
+        parent_launches: Dict[str, Thread],
     ) -> None:
+        for name, launch in parent_launches.items():
+            launch.join()
+            parent = cls._singleton._nodes[name]
+            cls._wait_for_node(parent)
+            if not parent.job and not parent.executed:
+                node.skip_job = True
+                return
+            cls._singleton._update_node_status(parent)
+            if cls._singleton._abort_running_steps_on_failure and parent.status == "failed" and not parent.continue_on_fail:
+                node.skip_job = True
+                return
+
         _node_name = node_name
         _node = node
         # update artifacts kwargs
