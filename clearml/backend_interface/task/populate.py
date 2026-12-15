@@ -190,20 +190,22 @@ class CreateAndPopulate:
                 try:
                     if entry_point and Path(entry_point).is_file() and self.folder and Path(self.folder).is_dir():
                         # make sure we raise exception if this is outside the local repo folder
-                        entry_point = (Path(entry_point) / (Path(entry_point).relative_to(self.folder))).as_posix()
+                        Path(entry_point).relative_to(self.folder)
                 except ValueError:
                     entry_point = self.folder
                     stand_alone_script_outside_repo = True
 
                 if not os.path.isfile(entry_point) and not stand_alone_script_outside_repo:
                     if (
-                        not Path(self.script).is_absolute()
+                        self.cwd
+                        and not Path(self.script).is_absolute()
                         and not Path(self.cwd).is_absolute()
                         and (Path(self.folder) / self.cwd / self.script).is_file()
                     ):
                         entry_point = (Path(self.folder) / self.cwd / self.script).as_posix()
                     elif (
-                        Path(self.cwd).is_absolute()
+                        self.cwd
+                        and Path(self.cwd).is_absolute()
                         and not Path(self.script).is_absolute()
                         and (Path(self.cwd) / self.script).is_file()
                     ):
