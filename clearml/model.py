@@ -2214,7 +2214,7 @@ class OutputModel(BaseModel):
         :return: ``True`` if the model is published, ``False`` otherwise.
 
         """
-        if not self.id:
+        if not self.id or self._task.is_offline():
             return False
         return self._get_base_model().locked
 
