@@ -1579,11 +1579,14 @@ class Dataset:
         while len(bfs_queue) > 0:
             current_parent = Dataset.get(dataset_id=bfs_queue.popleft(), silence_alias_warnings=True)
             for file_key, file_value in current_parent._dataset_file_entries.items():
-                if (
-                    file_key in self._dataset_file_entries
-                    and file_value.hash == self._dataset_file_entries[file_key].hash
-                ):
-                    self._dataset_file_entries[file_key].parent_dataset_id = current_parent.id
+                entry = self._dataset_file_entries.get(file_key)
+                if entry is None or entry.hash != file_value.hash:
+                    continue
+                # A legacy entry without a chunk cannot replace a known storage location.
+                if entry.artifact_name and not file_value.artifact_name:
+                    continue
+                entry.parent_dataset_id = file_value.parent_dataset_id or current_parent.id
+                entry.artifact_name = file_value.artifact_name
             for next_parent in self._dependency_graph.get(current_parent.id, []):
                 bfs_queue.append(next_parent)
 
