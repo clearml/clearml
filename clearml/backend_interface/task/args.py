@@ -226,7 +226,7 @@ class _Arguments:
                         task_defaults[k] = v
 
         # Verify arguments
-        for k, v in task_defaults.items():
+        for k, v in list(task_defaults.items()):
             # noinspection PyBroadException
             try:
                 if isinstance(v, list):
