@@ -325,6 +325,10 @@ def create_value_matrix(
             "name": series,
         },
     }
+    for axis, labels in (("xaxis", xlabels), ("yaxis", ylabels)):
+        if labels is not None and len(labels) > 0 and all(isinstance(label, str) for label in labels):
+            conf_matrix_plot["layout"][axis]["type"] = "category"
+
     if yaxis_reversed:
         conf_matrix_plot["layout"]["yaxis"]["autorange"] = "reversed"
 
