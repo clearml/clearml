@@ -2393,7 +2393,7 @@ class Task(_Task):
             # check if not absolute path
             configuration_path = cast_Path(configuration)
             if not configuration_path.is_file():
-                ValueError("Configuration file does not exist")
+                raise ValueError("Configuration file does not exist")
             try:
                 with open(configuration_path.as_posix(), "rt") as f:
                     configuration_text = f.read()
