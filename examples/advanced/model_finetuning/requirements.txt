@@ -1,4 +1,4 @@
 clearml==2.0.2
-transformers==5.10.1
+transformers==5.25.0
 datasets==5.0.1
 peft==0.18.1
