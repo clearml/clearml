@@ -155,7 +155,8 @@ class UniformParameterRange(Parameter):
         :return: A list of dicts ``{name: float}``, each mapping the parameter name to a ``float`` value.
         """
         step_size = self.step_size or (self.max_value - self.min_value) / 100.0
-        steps = (self.max_value - self.min_value) / step_size
+        # the division may end up slightly below a whole number (e.g. 0.3 / 0.1 = 2.9999999999999996)
+        steps = round((self.max_value - self.min_value) / step_size, 8)
         values = [self.min_value + v * step_size for v in range(0, int(steps))]
         if self.include_max and (not values or values[-1] < self.max_value):
             values.append(self.max_value)
