@@ -152,6 +152,8 @@ class ScheduleJob(BaseScheduleJob):
                 and not check_integer(timescale_value)
             ):
                 raise ValueError(f"Schedule `{timescale}` must be an integer")
+        if (self.month or self.year) and self.day and not 1 <= self.day <= 31:
+            raise ValueError("Schedule `day` must be between 1 and 31 when `month` or `year` is provided")
 
     def next_run(self) -> Optional[datetime]:
         return self._next_run
@@ -230,14 +232,14 @@ class ScheduleJob(BaseScheduleJob):
             prev_timestamp = datetime(
                 year=prev_timestamp.year,
                 month=self.month or prev_timestamp.month,
-                day=self.day or 1,
+                day=1,
                 tzinfo=timezone.utc,
             )
         elif self.month:
             prev_timestamp = datetime(
                 year=prev_timestamp.year,
                 month=prev_timestamp.month,
-                day=self.day or 1,
+                day=1,
                 tzinfo=timezone.utc,
             )
         elif self.day is None and weekday is not None:
@@ -305,6 +307,8 @@ class ScheduleJob(BaseScheduleJob):
             years=self.year or 0,
             months=0 if self.year else (self.month or 0),
             days=0 if self.month or self.year else ((self.day or 0) if weekday is None else 0),
+            # absolute day, clamped to the last day of a shorter target month
+            day=int(self.day or 1) if self.month or self.year else None,
             hours=self.hour or 0,
             minutes=self.minute or 0,
             weekday=weekday,
@@ -708,7 +712,8 @@ class TaskScheduler(BaseScheduler):
         :param hour: Time (in hours) between task launches. If specified together with ``day``, ``month``,
             and / or ``year``, it defines the hour of day.
         :param day: Time (in days) between task executions. If specified together with ``month`` and / or
-            ``year``, it defines the day of month.
+            ``year``, it defines the day of month. For an interval of months or years, a month without
+            that day uses its last day.
         :param weekdays: Days of week to launch task (accepted inputs: 'monday', 'tuesday', 'wednesday',
             'thursday', 'friday', 'saturday', 'sunday').
         :param month: Time (in months) between task launches. If specified with ``year``, it defines a specific
