@@ -1,5 +1,6 @@
 import sys
 from itertools import product
+from math import ceil
 from random import Random as BaseRandom
 from typing import Mapping, Sequence, Optional, Union, Any
 
@@ -140,12 +141,16 @@ class UniformParameterRange(Parameter):
         """
         Return uniformly sampled value based on object sampling definitions.
 
-        :return: ``{self.name: random value [self.min_value, self.max_value)}``
+        :return: ``{self.name: random value between self.min_value and self.max_value}``. If ``step_size`` is defined,
+            ``self.max_value`` is only sampled when ``include_max_value`` is ``True``.
         """
         if not self.step_size:
             return {self.name: self._random.uniform(self.min_value, self.max_value)}
-        steps = (self.max_value - self.min_value) / self.step_size
-        return {self.name: self.min_value + (self._random.randrange(start=0, stop=round(steps)) * self.step_size)}
+        # round first, the division may end up slightly off a whole number (e.g. 0.3 / 0.1 = 2.9999999999999996)
+        steps = ceil(round((self.max_value - self.min_value) / self.step_size, 8)) + (1 if self.include_max else 0)
+        value = self.min_value + self._random.randrange(start=0, stop=steps) * self.step_size
+        # the last step can end after max_value
+        return {self.name: min(value, self.max_value)}
 
     def to_list(self) -> Sequence[Mapping[str, float]]:
         """
@@ -205,7 +210,8 @@ class LogUniformParameterRange(UniformParameterRange):
         """
         Return uniformly logarithmic sampled value based on object sampling definitions.
 
-        :return: ``{self.name: random value self.base^[self.min_value, self.max_value)}``
+        :return: ``{self.name: self.base ** random value between self.min_value and self.max_value}``. If ``step_size``
+            is defined, ``self.max_value`` is only sampled when ``include_max_value`` is ``True``.
         """
         values_dict = super().get_value()
         return {self.name: self.base**v for v in values_dict.values()}
@@ -247,15 +253,16 @@ class UniformIntegerParameterRange(Parameter):
         """
         Return uniformly sampled value based on object sampling definitions.
 
-        :return: ``{self.name: random value [self.min_value, self.max_value)}``
+        :return: ``{self.name: random value between self.min_value and self.max_value}``. ``self.max_value`` is only
+            sampled when ``include_max_value`` is ``True``.
         """
-        return {
-            self.name: self._random.randrange(
-                start=self.min_value,
-                step=self.step_size,
-                stop=self.max_value + (0 if not self.include_max else self.step_size),
-            )
-        }
+        value = self._random.randrange(
+            start=self.min_value,
+            step=self.step_size,
+            stop=self.max_value + (0 if not self.include_max else self.step_size),
+        )
+        # the last step can end after max_value
+        return {self.name: min(value, self.max_value)}
 
     def to_list(self) -> Sequence[Mapping[str, int]]:
         """
