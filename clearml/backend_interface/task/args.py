@@ -279,7 +279,8 @@ class _Arguments:
         # noinspection PyProtectedMember
         sub_parsers = [a for a in a_parser._actions if isinstance(a, _SubParsersAction)]
         for sub_parser in sub_parsers:
-            for choice in sub_parser.choices.values():
+            # A command and its aliases share a parser. Apply each override only once.
+            for choice in dict.fromkeys(sub_parser.choices.values()):
                 # recursively parse
                 _action = cls._find_parser_action(choice, name)
                 if _action:

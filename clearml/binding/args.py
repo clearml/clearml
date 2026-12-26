@@ -162,6 +162,8 @@ class PatchArgumentParser:
             if running_remotely():
                 if original_parse_fn:
                     parsed_args = original_parse_fn(self, args=args, namespace=namespace)
+                    parsed_namespace = parsed_args[0] if isinstance(parsed_args, tuple) else parsed_args
+                    PatchArgumentParser._apply_subparser_defaults(self, parsed_namespace)
                     PatchArgumentParser._add_last_parsed_args(self, parsed_args)
                 else:
                     # we should never get here
@@ -176,6 +178,24 @@ class PatchArgumentParser:
         parsed_args = {} if not original_parse_fn else original_parse_fn(self, args=args, namespace=namespace)
         PatchArgumentParser._add_last_parsed_args(self, parsed_args)
         return parsed_args
+
+    @staticmethod
+    def _apply_subparser_defaults(parser: ArgumentParser, namespace: Namespace) -> None:
+        # On a worker the command may come from task parameters, not argv.
+        # argparse then skips the child parser, including its set_defaults().
+        for action in parser._actions:
+            if not isinstance(action, _SubParsersAction):
+                continue
+            command = getattr(namespace, action.dest, None)
+            child = action.choices.get(command) if isinstance(command, str) else None
+            if child is None:
+                continue
+            for option in child._actions:
+                if option.dest is not argparse.SUPPRESS and option.default is not argparse.SUPPRESS:
+                    vars(namespace).setdefault(option.dest, option.default)
+            for key, value in child._defaults.items():
+                vars(namespace).setdefault(key, value)
+            PatchArgumentParser._apply_subparser_defaults(child, namespace)
 
     @staticmethod
     def _add_last_parsed_args(
@@ -214,6 +234,10 @@ class PatchArgumentParser:
     def _get_value(self, action: argparse.Action, arg_string: str) -> Any:
         if not hasattr(self, "_parsed_arg_string_lookup"):
             setattr(self, "_parsed_arg_string_lookup", dict())
+        # argparse sends the whole remaining argv through the subparsers action.
+        # Keep the selected command from the parsed namespace instead.
+        if isinstance(action, _SubParsersAction):
+            return PatchArgumentParser._original_get_value(self, action, arg_string)
         k = str(action.dest)
         if k not in self._parsed_arg_string_lookup:
             self._parsed_arg_string_lookup[k] = arg_string
