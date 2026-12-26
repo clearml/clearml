@@ -38,6 +38,7 @@ from .backend_interface.util import (
     get_single_result,
     mutually_exclusive,
     exact_match_regex,
+    normalize_project_name,
     get_or_create_project,
 )
 from .debugging.log import get_logger
@@ -1696,7 +1697,7 @@ class Model(BaseModel):
             # noinspection PyProtectedMember
             res = _Model._get_default_session().send(
                 projects.GetAllRequest(
-                    name=exact_match_regex(project_name),
+                    name=exact_match_regex(normalize_project_name(project_name)),
                     only_fields=["id", "name", "last_update"],
                 )
             )

@@ -65,6 +65,7 @@ from .backend_interface.task.models import TaskModels
 from .backend_interface.util import (
     get_single_result,
     exact_match_regex,
+    normalize_project_name,
     make_message,
     mutually_exclusive,
     get_queue_id,
@@ -5268,7 +5269,7 @@ class Task(_Task):
         if project_name:
             res = cls._send(
                 cls._get_default_session(),
-                projects.GetAllRequest(name=exact_match_regex(project_name)),
+                projects.GetAllRequest(name=exact_match_regex(normalize_project_name(project_name))),
             )
             project = get_single_result(entity="project", query=project_name, results=res.response.projects)
         else:
@@ -5393,7 +5394,12 @@ class Task(_Task):
                 res = cls._send(
                     cls._get_default_session(),
                     projects.GetAllRequest(
-                        name=(exact_match_regex(name) if exact_match_regex_flag else name), **aux_kwargs
+                        name=(
+                            exact_match_regex(normalize_project_name(name))
+                            if exact_match_regex_flag
+                            else name
+                        ),
+                        **aux_kwargs,
                     ),
                 )
                 if res.response and res.response.projects:

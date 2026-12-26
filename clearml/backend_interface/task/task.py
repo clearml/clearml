@@ -47,6 +47,7 @@ from ..util import (
     get_or_create_project,
     get_single_result,
     exact_match_regex,
+    normalize_project_name,
     mutually_exclusive,
 )
 from ...config import (
@@ -1910,7 +1911,7 @@ class Task(IdObjectBase, AccessMixin, SetupUploadMixin):
         if not project_id:
             assert isinstance(project_name, str)
             res = self.send(
-                projects.GetAllRequest(name=exact_match_regex(project_name)),
+                projects.GetAllRequest(name=exact_match_regex(normalize_project_name(project_name))),
                 raise_on_errors=False,
             )
             if not res or not res.response or not res.response.projects or len(res.response.projects) != 1:
@@ -2493,7 +2494,9 @@ class Task(IdObjectBase, AccessMixin, SetupUploadMixin):
         extra = {"search_hidden": search_hidden} if Session.check_min_api_version("2.20") else {}
         res = cls._send(
             cls._get_default_session(),
-            projects.GetAllRequest(order_by=["last_update"], name=exact_match_regex(project_name), **extra),
+            projects.GetAllRequest(
+                order_by=["last_update"], name=exact_match_regex(normalize_project_name(project_name)), **extra
+            ),
             raise_on_errors=False,
         )
         if res and res.response and res.response.projects:
