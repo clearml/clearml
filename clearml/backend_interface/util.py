@@ -32,8 +32,16 @@ def make_message(s: str, **kwargs: Any) -> str:
     return s % args
 
 
+def normalize_project_name(project_name: Optional[str]) -> Optional[str]:
+    """Normalize a project name by stripping leading slashes to match server-side normalization."""
+    if isinstance(project_name, str):
+        return project_name.lstrip("/")
+    return project_name
+
+
 def get_existing_project(session: Any, project_name: str) -> Optional[str]:
     """Return either the project ID if it exists, an empty string if it doesn't or None if backend request failed."""
+    project_name = normalize_project_name(project_name)
     res = session.send(
         projects.GetAllRequest(
             name=exact_match_regex(project_name),
@@ -62,7 +70,7 @@ def rename_project(session: Any, project_name: str, new_project_name: str) -> bo
     project_id = get_existing_project(session, project_name)
     if not project_id:
         return False
-    res = session.send(projects.UpdateRequest(project=project_id, name=new_project_name))
+    res = session.send(projects.UpdateRequest(project=project_id, name=normalize_project_name(new_project_name)))
     if res and res.response and res.response.updated:
         return True
     return False
@@ -107,6 +115,7 @@ def _get_or_create_project(
     project_id: Optional[str] = None,
 ) -> Optional[str]:
     """Return the ID of an existing project, or if it does not exist, make a new one and return that ID instead."""
+    project_name = normalize_project_name(project_name)
     project_system_tags = []
     if not project_id:
         res = session.send(
