@@ -6,7 +6,7 @@ The main conceptual difference between the two is that Hyper-Datasets decouple t
 
 To leverage Hyper-Datasets power, users define Dataviews, which are sophisticated queries connecting specific data from one or more datasets to an experiment in the Experiment Manager. Essentially it creates and manages local views of remote Datasets.
 
-![Dataview in the UI](../../docs/screenshots/hpd.png)
+![Dataview in the UI](../../../docs/screenshots/hpd.png)
 ## Examples Overview ##
 - Hyper-Dataset registration into ClearML Enterprise
 - Hypder-Dataset usage examples, retrieving frames using the DataView Class and connecting to pytorch dataloader
