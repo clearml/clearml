@@ -121,7 +121,7 @@ def convert_ecma_regex_to_python(value: str) -> PythonRegex:
     return PythonRegex("/".join(parts[1:]), result_flags)
 
 
-def convert_python_regex_to_ecma(value: str, flags: list = []) -> str:
+def convert_python_regex_to_ecma(value: str, flags: list = None) -> str:
     """Convert Python regex to ECMA 262 regex.
 
     If given value is already ECMA regex it will be returned unchanged.
@@ -132,6 +132,8 @@ def convert_python_regex_to_ecma(value: str, flags: list = []) -> str:
     :rtype: str
 
     """
+    if flags is None:
+        flags = []
     if is_ecma_regex(value):
         return value
 
