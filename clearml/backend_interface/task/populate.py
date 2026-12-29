@@ -709,7 +709,7 @@ class CreateAndPopulate:
 
 
 class CreateFromFunction:
-    kwargs_section = "kwargs"
+    kwargs_section = _Arguments._function_kwargs_section
     return_section = "return"
     input_artifact_section = "kwargs_artifacts"
     default_task_template_header = """from clearml import Task

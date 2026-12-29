@@ -2,8 +2,10 @@ import argparse
 
 import yaml
 
+from decimal import Context, Decimal
 from enum import Enum
 from inspect import isfunction
+from math import isfinite
 
 from argparse import (
     _StoreAction,  # noqa
@@ -27,6 +29,7 @@ class _Arguments:
     # TODO: separate dict and argparse after we add UI support
     _prefix_args = "Args" + _prefix_sep
     _prefix_tf_defines = "TF_DEFINE" + _prefix_sep
+    _function_kwargs_section = "kwargs"
 
     class _ProxyDictWrite(dict):
         """Dictionary wrapper that updates an arguments instance on any item set in the dictionary"""
@@ -614,6 +617,9 @@ class _Arguments:
                 [(k, v) for k, v in self._task.get_parameters().items() if not k.startswith(self._prefix_tf_defines)]
             )
 
+        # Saved function scripts can have their argument annotations stripped.
+        allow_decimal_override = prefix not in (self._prefix_tf_defines, self._function_kwargs_section + self._prefix_sep)
+
         for k, v in dictionary.items():
             # if key is not present in the task's parameters, assume we didn't get this far when running
             # in non-remote mode, and just add it to the task's parameters
@@ -692,8 +698,24 @@ class _Arguments:
                     dictionary[k] = str(param) if param else None
                 elif v_type == str:  # noqa: E721
                     dictionary[k] = v_type(param)
+                elif param == "":
+                    dictionary[k] = None
                 else:
-                    dictionary[k] = None if param == "" else v_type(param)
+                    try:
+                        value = v_type(param)
+                    except ValueError:
+                        if v_type is not int or v is None or not allow_decimal_override or type(param) is not str:
+                            raise
+                        if "." not in param and "e" not in param and "E" not in param:
+                            raise
+                        value = float(param)
+                        if not isfinite(value):
+                            raise
+                        if value.is_integer():
+                            exact_value = Decimal(param, context=Context(traps=[]))
+                            if exact_value == exact_value.to_integral_value():
+                                value = int(exact_value)
+                    dictionary[k] = value
             except Exception:
                 warn_failed_parsing()
                 continue
