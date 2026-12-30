@@ -377,7 +377,6 @@ class PatchedMatplotlib:
 
         # noinspection PyBroadException
         try:
-            import matplotlib.pyplot as plt
             from matplotlib import _pylab_helpers
 
             if specific_fig is None:
@@ -586,9 +585,8 @@ class PatchedMatplotlib:
                 try:
                     # first try SVG if we fail then fallback to png
                     buffer_ = BytesIO()
-                    a_plt = specific_fig if specific_fig is not None else plt
                     if PatchedMatplotlib._matplot_major_version < 3:
-                        a_plt.savefig(
+                        mpl_fig.savefig(
                             buffer_,
                             dpi=fig_dpi,
                             format=image_format,
@@ -597,7 +595,7 @@ class PatchedMatplotlib:
                             frameon=False,
                         )
                     else:
-                        a_plt.savefig(
+                        mpl_fig.savefig(
                             buffer_,
                             dpi=fig_dpi,
                             format=image_format,
@@ -609,9 +607,8 @@ class PatchedMatplotlib:
                 except Exception:
                     image_format = "png"
                     buffer_ = BytesIO()
-                    a_plt = specific_fig if specific_fig is not None else plt
                     if PatchedMatplotlib._matplot_major_version < 3:
-                        a_plt.savefig(
+                        mpl_fig.savefig(
                             buffer_,
                             dpi=fig_dpi,
                             format=image_format,
@@ -620,7 +617,7 @@ class PatchedMatplotlib:
                             frameon=False,
                         )
                     else:
-                        a_plt.savefig(
+                        mpl_fig.savefig(
                             buffer_,
                             dpi=fig_dpi,
                             format=image_format,
