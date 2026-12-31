@@ -343,6 +343,7 @@ class Task(_Task):
 
         :param project_name: The name of the project in which the experiment will be created. If the project does
             not exist, it is created. If ``project_name`` is ``None``, the repository name is used.
+            The project name and each subproject name must be at least 3 characters.
         :param task_name: The name of Task (experiment). If ``task_name`` is ``None``, the Python experiment
             script's file name is used.
         :param TaskTypes task_type: The task type. Valid task types:
@@ -1326,6 +1327,7 @@ class Task(_Task):
            To reference an existing Task, call the  ```Task.get_task``` method.
 
         :param project_name: Set the project name for the task. Required if base_task_id is ``None``.
+            The project name and each subproject name must be at least 3 characters.
         :param task_name: Set the name of the remote task. Required if base_task_id is ``None``.
         :param task_type: The task type to be created. Supported values: 'training', 'testing', 'inference',
             'data_processing', 'application', 'monitor', 'controller', 'optimizer', 'service', 'qc', 'custom'.
@@ -4310,7 +4312,8 @@ class Task(_Task):
         :param str project_name: The name of the project in which the experiment will be created.
             If ``project_name`` is ``None``, and the main execution Task is initialized (see :meth:`Task.init`),
             then the main execution Task's project is used. Otherwise, if the project does
-            not exist, it is created. (Optional)
+            not exist, it is created. The project name and each subproject name must be at least 3 characters.
+            (Optional)
         :param str task_name: The name of Task (experiment).
         :param TaskTypes task_type: The task type.
 
