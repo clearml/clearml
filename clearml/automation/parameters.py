@@ -104,6 +104,12 @@ class Parameter(RandomSeed):
             )
             for k, v in a_dict.items()
         )
+        if isinstance(instance, ParameterSet):
+            # Only combination values can be parameters. The keys may themselves include "type".
+            instance.values = [
+                {k: instance._deserialize_value(v) for k, v in combination.items()}
+                for combination in instance.values
+            ]
         return instance
 
 
@@ -336,6 +342,23 @@ class ParameterSet(Parameter):
         """
         super(ParameterSet, self).__init__(name=None)
         self.values = parameter_combinations
+
+    def to_dict(self) -> Mapping[str, Any]:
+        values = [
+            {k: v.to_dict() if isinstance(v, Parameter) else v for k, v in combination.items()}
+            for combination in self.values
+        ]
+        return {**super().to_dict(), "values": values}
+
+    @classmethod
+    def _deserialize_value(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or "name" not in value:
+            return value
+        type_name = value.get(cls._class_type_serialize_name)
+        parameter_type = getattr(sys.modules[__name__], type_name, None) if isinstance(type_name, str) else None
+        if isinstance(parameter_type, type) and issubclass(parameter_type, Parameter):
+            return cls.from_dict(value)
+        return value
 
     def get_value(self) -> Mapping[str, Any]:
         """
