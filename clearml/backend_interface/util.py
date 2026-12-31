@@ -6,6 +6,34 @@ from typing import Optional, Any, Tuple, Union
 
 from ..backend_api.services import projects, queues
 from ..debugging.log import get_logger, LoggerRoot
+from .session import SendError
+
+PROJECT_NAME_MIN_LENGTH = 3
+
+
+def validate_project_name(project_name: Optional[str]) -> None:
+    """Validate a project name and each of its '/' separated subproject names."""
+    blank_message = (
+        f"Invalid project name {project_name!r}: project name cannot be blank "
+        f"and must be at least {PROJECT_NAME_MIN_LENGTH} characters"
+    )
+    if not isinstance(project_name, str) or not project_name.strip():
+        raise ValueError(blank_message)
+    components = [part for part in project_name.split("/") if part]
+    if not components:
+        raise ValueError(blank_message)
+    for component in components:
+        stripped = component.strip()
+        if not stripped:
+            raise ValueError(
+                f"Invalid project name {project_name!r}: component {component!r} cannot be blank "
+                f"and must be at least {PROJECT_NAME_MIN_LENGTH} characters"
+            )
+        if len(stripped) < PROJECT_NAME_MIN_LENGTH:
+            raise ValueError(
+                f"Invalid project name {project_name!r}: component {stripped!r} "
+                f"must be at least {PROJECT_NAME_MIN_LENGTH} characters"
+            )
 
 
 def make_message(s: str, **kwargs: Any) -> str:
@@ -75,7 +103,8 @@ def get_or_create_project(
     system_tags: Optional[Any] = None,
     project_id: Optional[str] = None,
 ) -> Optional[str]:
-    # noinspection PyBroadException
+    if not project_id and getattr(session, "_offline_mode", False) is not True:
+        validate_project_name(project_name)
     try:
         return _get_or_create_project(
             session,
@@ -84,7 +113,10 @@ def get_or_create_project(
             system_tags=system_tags,
             project_id=project_id,
         )
-    except Exception:
+    except SendError as ex:
+        meta = ex.result.meta if ex.result else None
+        if not meta or (meta.result_code, meta.result_subcode) != (400, 801):
+            raise
         # we only get here if the following race happens:
         # imagine there are 2 processes the call `_get_or_create_project` and the project requested doesn't exist.
         # because it doesn't exist, it needs to be created. the 2 processes will call the `CreateRequest` one after
